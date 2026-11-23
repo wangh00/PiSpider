@@ -1,0 +1,71 @@
+name: Desktop Release
+
+on:
+  push:
+    tags:
+      - 'desktop-v*.*.*'
+
+permissions: {}
+
+concurrency:
+  group: desktop-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Pin npm 10.9.8
+        run: |
+          npm install -g npm@10.9.8 --ignore-scripts
+          npm --version
+
+      - name: Verify tag matches desktop version
+        shell: pwsh
+        run: |
+          $tag = $env:RELEASE_TAG -replace '^desktop-v', ''
+          $pkg = Get-Content 'apps/pispider-desktop/package.json' -Raw | ConvertFrom-Json
+          if ($pkg.version -ne $tag) {
+            throw "desktop tag $env:RELEASE_TAG does not match apps/pispider-desktop/package.json version $($pkg.version)"
+          }
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Hydrate Pi core cache
+        run: node scripts/run-pispider.mjs --version
+
+      - name: Build and publish NSIS draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run release:win --workspace apps/pispider-desktop
+
+      - name: Verify release metadata
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $release = 'apps/pispider-desktop/release'
+          $setup = Get-ChildItem $release -Filter 'PiSpider Setup *.exe' | Select-Object -First 1
+          if (-not $setup) { throw "NSIS installer was not produced in $release" }
+          $latest = Join-Path $release 'latest.yml'
+          if (-not (Test-Path $latest)) { throw "latest.yml was not produced; electron-updater cannot discover this release" }
+          Write-Host "installer: $($setup.Name) ($($setup.Length) bytes)"
+          Get-Content $latest
+          gh release view $env:RELEASE_TAG --json isDraft,assets --jq '{draft: .isDraft, assets: [.assets[].name]}'

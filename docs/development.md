@@ -112,7 +112,9 @@ Electron 的主进程会调用 `node scripts/run-pispider.mjs --mode rpc`，所�
 ```powershell
 cd apps/pispider-desktop
 npm run dist:win                 # 同时构建 NSIS 与 portable
+npm run dist:win:nsis            # 只构建 NSIS
 npm run dist:win:portable        # 只构建 portable
+npm run release:win              # 构建 NSIS 并发布 draft GitHub Release（需要 GH_TOKEN）
 ```
 
 `dist:win` 先跑 `prepare:packaged` 幂等重建 `build/packaged/` staging（launcher closure + core runtime 缓存副本 + npm 10.9.8 CLI，自检通过才退出），再执行 `electron-builder --win`；staging 可随时由 `dist:win` 重新生成，无需手工保留。构建机必须使用 npm 10.9.8；版本不符时 staging 直接失败。首次构建会把 nsis / winCodeSign 下载到 electron-builder 本地工具缓存，属正常工具缓存。`dist:win:portable` 复用同一 staging，只替换 electron-builder 的 target。
@@ -150,7 +152,7 @@ MCP 与离线降级：
 - stdio 预置 MCP 懒安装到 `~/.pispider/agent/mcp-packages/<catalog-id>`；安装优先用 `resources/npm/bin/npm-cli.js`，由 `PiSpider.exe` 加 `ELECTRON_RUN_AS_NODE=1` 执行，其次回退系统 PATH npm；两者都缺失时，目录与命令列表走可读的中文降级提示，不报错崩溃。
 - 打包实例与 dev 实例共享 `PISPIDER_HOME/agent` 下的会话与配置；Electron userData profile 按 productName 隔离，localStorage / 主题互不影响。
 
-尚未做：可执行文件与安装包代码签名、electron-updater 自动更新、macOS / Linux 目标。portable 单文件已构建并做过隔离 home + CDP 只读启动冒烟；NSIS 已完成 `/S` 静默安装 / 卸载冒烟，安装版启动与设置页正常，交互式向导尚未逐页点击。根与桌面 `package.json` 已补 `author`，electron-builder 不再给出缺失作者警告。升级随包 core 用 `npm run pispider:core-version -- <x.y.z>` 同步三处 `CORE_VERSION`，根 `npm run check` 与 `npm run pispider:check` 会校验一致性。
+尚未做：可执行文件与安装包代码签名、macOS / Linux 目标、自动回退和灰度遥测。portable 单文件已构建并做过隔离 home + CDP 只读启动冒烟；NSIS 已完成 `/S` 静默安装 / 卸载冒烟，安装版启动与设置页正常，交互式向导尚未逐页点击。Windows NSIS 已接入 `electron-updater@6.8.11`，发布源为 GitHub Releases（tag 前缀 `desktop-v`，默认 draft），客户端有更新横幅、下载进度、跳过版本和手动下载兜底；真实跨版本更新尚未端到端验证。根与桌面 `package.json` 已补 `author`，electron-builder 不再给出缺失作者警告。升级随包 core 用 `npm run pispider:core-version -- <x.y.z>` 同步三处 `CORE_VERSION`，根 `npm run check` 与 `npm run pispider:check` 会校验一致性。详见 [desktop-update.md](desktop-update.md)。
 
 ## 3. 使用本仓库构建的 Pi
 

@@ -60,6 +60,7 @@ Electron main
 ```powershell
 cd apps/pispider-desktop
 npm run dist:win                 # NSIS + portable
+npm run dist:win:nsis            # 只构建 NSIS
 npm run dist:win:portable        # 只构建 portable
 ```
 
@@ -91,7 +92,16 @@ resources/
 - MCP stdio 预置懒安装到 `~/.pispider/agent/mcp-packages/<catalog-id>`。安装时优先用 `resources/npm/bin/npm-cli.js`（通过 `PiSpider.exe` + `ELECTRON_RUN_AS_NODE=1` 执行），其次用系统 PATH 中的 npm；两者都没有时目录与命令列表显示可读中文降级。随包 npm 固定为 10.9.8，许可证随 `resources/npm/LICENSE` 分发。
 - 打包实例与 dev 实例共享 `PISPIDER_HOME/agent` 会话与配置；Electron userData profile 按 productName 隔离，localStorage / 主题互不影响。
 
-未做：代码签名、electron-updater 自动更新、macOS / Linux 目标。portable 单文件已构建并做过隔离 `PISPIDER_HOME` + CDP 只读启动冒烟；NSIS 已完成 `/S` 静默安装 / 卸载冒烟，安装版启动与设置页正常，交互式向导尚未逐页点击。
+未做：代码签名、macOS / Linux 目标。portable 单文件已构建并做过隔离 `PISPIDER_HOME` + CDP 只读启动冒烟；NSIS 已完成 `/S` 静默安装 / 卸载冒烟，安装版启动与设置页正常，交互式向导尚未逐页点击。
+
+## 自动更新（Windows）
+
+- 运行时依赖 `electron-updater@6.8.11`；发布源为 GitHub Releases，`electron-builder.yml` 的 `publish` 指向 `wangh00/PiSpider`，tag 前缀 `desktop-v`，默认创建 draft release。
+- 仅 Windows NSIS 安装版启用；dev、portable（检测 `PORTABLE_EXECUTABLE_DIR` / `PORTABLE_EXECUTABLE_FILE`）、非 Windows 或缺少 `app-update.yml` 时禁用。
+- 客户端启动后延迟 5 秒检查，之后每 6 小时检查；不自动下载，输入区上方横幅提供“下载更新 / 手动下载 / 跳过此版本 / 重启并安装”，失败时走 GitHub Release 手动下载兜底。后台自动检查失败只写诊断日志，手动检查或下载失败才显示错误横幅。
+- 跳过版本写入 `$PISPIDER_HOME/agent/desktop.json` 的 `updateSkipVersion`。更新状态与错误写入诊断日志，来源 `update`。
+- 发布流程：推送 `desktop-v<version>` tag，`.github/workflows/desktop-release.yml` 构建 NSIS 并创建 draft release；检查本地产物 `PiSpider Setup <version>.exe`、`.blockmap` 和 `latest.yml`（GitHub 资产名为 `PiSpider-Setup-<version>.exe`）后再手动发布。`tagNamePrefix` 只用于发布 tag，electron-updater 客户端仍读取仓库最新的正式 release，因此桌面 release 必须是最新的非 draft / 非 prerelease release。
+- 当前未做真实 `0.1.0 → 0.1.1` 端到端更新、代码签名、自动回退和灰度遥测。失败回滚与 `stagingPercentage` 灰度方案见 [docs/desktop-update.md](../../docs/desktop-update.md)。
 
 ## 第一次使用
 
@@ -181,6 +191,6 @@ UI 截图基线用 `npm run ui:baseline` 生成，覆盖设置页主题卡的亮
 - 会话分支已接 label、会话 tree 的“从此分支 / 复制”、rename、删除非当前会话、置顶排序、从其他目录恢复、回退分支、回退上一轮 / 再回退一轮、复制会话、tree 查看、导出 HTML / JSONL、模型 / 思考强度 / 自动压缩 / 自动重试 / 中止重试切换；tree 节点删除未接，侧栏会话列表手动排序已接。
 - 模型：默认配置、API Key、自定义端点、已保存模型、本地检查、模型列表探测和真实推理测试已接；输入框模型菜单搜索、模型 / 思考强度循环、作用域编辑已接；provider OAuth 已接 Kimi For Coding、OpenRouter、OpenAI 三家，其他 provider 仍可用 CLI `/login`。
 - 文件选择器会把非图片路径追加到 prompt；选择 png/jpg/gif/webp/bmp 时读取为图片附件，输入框 `@` 会检索当前项目文件并插入相对路径；`/share` 已在会话子窗口接入 GitHub 私有 Gist 路径：导出当前会话 HTML 后调用 `gh gist create --public=false`，再生成 `https://pi.dev/session/<gistId>` 预览链接；需要本机安装 `gh` 并已 `gh auth login`，可用 `PISPIDER_GH_BIN` 指定可执行文件路径，`PI_SHARE_VIEWER_URL` 可覆盖预览基址；Pi 的 Radius artifact 路径和分享目的地设置尚未接。
-- Electron / Mermaid 依赖已写入 `apps/pispider-desktop/package.json`，并反映到根 `package-lock.json` 的 workspace 条目；`mermaid` 是开发依赖，打包时只带 `vendor/mermaid` 裁剪运行时。当前 Electron 二进制通过根 `node_modules/electron/dist` 使用。Windows NSIS 安装包、portable 单文件与应用图标已接；自动更新、代码签名、macOS / Linux 目标未做；Mermaid 裁剪已完成。
+- Electron / Mermaid 依赖已写入 `apps/pispider-desktop/package.json`，并反映到根 `package-lock.json` 的 workspace 条目；`mermaid` 是开发依赖，打包时只带 `vendor/mermaid` 裁剪运行时。当前 Electron 二进制通过根 `node_modules/electron/dist` 使用。Windows NSIS 安装包、portable 单文件、应用图标与 GitHub Releases 自动更新通道已接；代码签名、失败回滚、灰度遥测、macOS / Linux 目标未做；Mermaid 裁剪已完成。
 - 真实 prompt 已验证：自定义 Anthropic Messages 端点使用服务根地址时能返回 assistant 文本；`baseUrl` 带 `/v1` 会触发 `/v1/v1/messages` 404。模型配置 UI 已用真实 Key 验证写入、连接测试和 runtime 重启链路。
-- 还没有代码签名、自动更新、macOS / Linux 目标；portable 单文件已构建并冒烟。
+- 还没有代码签名、自动回退、灰度遥测和 macOS / Linux 目标；portable 单文件已构建并冒烟，NSIS 安装版自动更新通道已接。

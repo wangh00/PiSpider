@@ -1,10 +1,10 @@
 # PiSpider 桌面端开发状态（唯一入口）
 
-更新时间：2026-11-20
+更新时间：2026-11-23
 
 本文是没有对话上下文的新会话接手本仓库的唯一入口：现状快照、接手指引、后续路线图、刻意不做清单。逐项能力四态对照见 [desktop-parity.md](desktop-parity.md)，验证记录见 [acceptance.md](acceptance.md)。
 
-## a. 现状快照（截至 2026-11-20）
+## a. 现状快照（截至 2026-11-23）
 
 ### 已落地能力
 
@@ -13,6 +13,7 @@
 | 内置斜杠命令 | 24 个内置命令在发送前于桌面层本地拦截执行，支持带参形式与来源徽标；扩展 / 模板 / 技能命令数据来自 RPC `get_commands`，仍走 prompt 执行 | [commands.md](commands.md)「桌面内置斜杠命令」；[desktop-parity.md](desktop-parity.md) §5.1 |
 | 黑白灰阶 UI | 亮 / 暗双主题；1px hairline 边框（亮 `rgba(0,0,0,0.06)`、暗 `rgba(255,255,255,0.08)`）；炭黑 / 雪白主按钮；辅助信息 11px、opacity 0.45；主窗口与二次窗口共用 `renderer/tokens.css` | [desktop-ui.md](desktop-ui.md) §4.2；截图目录 `docs/ui-refresh-2026-11-19/`（21 张，dark 11 / light 10） |
 | Windows 打包 | electron-builder 26.18.0 精确锁版；NSIS 安装包 `PiSpider Setup 0.1.0.exe`、portable 单文件 `PiSpider Portable 0.1.0.exe` 与 `win-unpacked/` 解包目录；随包 launcher + core 1.5.2 runtime；三处 Agent 子进程 spawn 用 Electron 二进制 + `ELECTRON_RUN_AS_NODE=1`；最小 PATH（无系统 Node）冒烟 RPC ready；stdio MCP 读不到 npm CLI 时走中文降级；portable 已做只读 CDP 启动冒烟，未签名 | [development.md](development.md)「打包（Windows）」 |
+| Windows NSIS 自动更新 | `electron-updater@6.8.11`；启动 5 秒后检查、之后每 6 小时；更新横幅、下载进度、跳过版本、手动下载兜底；GitHub Releases `desktop-v*` draft；自动检查失败静默，手动检查 / 下载失败才显示错误 | [desktop-update.md](desktop-update.md)；[acceptance.md](acceptance.md) §19 |
 | 正确性补口 | 用户 / 助手 / 工具结果图片消息统一渲染；消息高度缓存版本 5 带内容指纹，正文变更即失效；独立“恢复会话”导航（`/resume` / `Ctrl+Shift+K`） | [desktop-ui.md](desktop-ui.md) §5；[acceptance.md](acceptance.md) §9 |
 | 逐模型思考默认 | 模型弹层为当前模型选择启动默认档位，写入 `settings.json.modelThinkingLevels`；保存后重启 Agent 并同步当前会话，可清除回“跟随全局” | [desktop-parity.md](desktop-parity.md) §1；[acceptance.md](acceptance.md) §10 |
 | 会话手动排序 | 侧栏“排序任务”模式：置顶 / 最近分组，拖动 ≡ 或 `Alt+↑/↓` 调整，展示序写入 `desktop.json.sessionOrder`，普通视图按该序展示，支持恢复默认 | [desktop-ui.md](desktop-ui.md) §5；[acceptance.md](acceptance.md) §11 |
@@ -36,12 +37,12 @@
 | Mermaid 裁剪运行时 | 12.3.0 | `vendor/mermaid`，仅保留 flowchart / sequence |
 | Pi core | 1.5.2 | CORE_VERSION 三处：`scripts/pispider-launcher.mjs`、`apps/pispider-desktop/scripts/prepare-packaged-runtime.mjs`、`apps/pispider-desktop/packaged-runtime.cjs`；由 `npm run check:core-version` 校验一致 |
 | 本机 Node / npm | Node v22.23.2 / npm 10.9.8（本机实测） | engines 要求 `>=22.19.0`，满足；打包实例不依赖系统 Node |
-| 桌面测试 | 63/63 通过 | `apps/pispider-desktop` node 测试，最近记录 2026-11-20 |
+| 桌面测试 | 71/71 通过 | `apps/pispider-desktop` node 测试，最近记录 2026-11-22 |
 | 扩展包测试 | 45 tests / 44 pass / 1 skipped / 0 fail | `pispider:test`，最近记录 2026-11-20 |
 
 ### 产物与 staging
 
-- 安装包与便携版位于 `apps/pispider-desktop/release/`：`PiSpider Setup 0.1.0.exe`（156,389,411 字节，SHA256 `89109E20C536E803CC9AD5C6F99E6D9450C757E74DB27103B8FFD0D4AC5E1BCD`）、`PiSpider Portable 0.1.0.exe`（129,586,621 字节，SHA256 `3954C025B9422C73C48BE9858F0E17EAD0AD165FCB8B182D5A99160112D22CA7`）、`win-unpacked/PiSpider.exe`（250,056,704 字节）；应用图标 `apps/pispider-desktop/build/icon.ico`（六尺寸）。三者均未签名。
+- 安装包与便携版位于 `apps/pispider-desktop/release/`：`PiSpider Setup 0.1.0.exe`（156,720,837 字节，SHA256 `BD5895A5711084E34489E5A162BC1EF647FFC88EE7F8987F170BAAD369621FDA`）、`PiSpider Portable 0.1.0.exe`（129,586,621 字节，SHA256 `3954C025B9422C73C48BE9858F0E17EAD0AD165FCB8B182D5A99160112D22CA7`）、`win-unpacked/PiSpider.exe`（250,056,704 字节）；应用图标 `apps/pispider-desktop/build/icon.ico`（六尺寸）。三者均未签名。Windows NSIS 自动更新通道已接 `electron-updater@6.8.11`，发布源为 GitHub Releases（`desktop-v*` tag，默认 draft），更新提示、下载进度、跳过版本和手动下载兜底已实现；代码签名、自动回退、灰度遥测和真实跨版本更新未完成。安装包重建会改变哈希，`latest.yml` 以同一次构建的 SHA-512 为准。
 - 打包 staging `apps/pispider-desktop/build/packaged/` 已清理；执行 `cd apps/pispider-desktop; npm run dist:win` 会经 `prepare:packaged` 幂等重建后再出包。
 - 仓库已完成版本控制：`main` 分支初始化并推送到 `https://github.com/wangh00/PiSpider`（2026-11-20）；`release/`、`node_modules`、`dist/` 等仍在 `.gitignore` 内，不进入仓库。
 
@@ -55,7 +56,7 @@
 4. [development.md](development.md) — 环境准备、启动、打包、测试流程。
 5. [desktop-ui.md](desktop-ui.md) — UI 信息架构、视觉基线与性能方向。
 6. [commands.md](commands.md) — `/ps` 命令、`ps_task`、数据目录与环境变量速查。
-7. [acceptance.md](acceptance.md) — 验证记录；先读最新条目（§18 Windows portable 与 UI 截图基线，2026-11-20；§17 自定义主题与动效统一，2026-11-20；§16 会话树切换节点与 MCP 逐工具调用态，2026-11-20；§15 打包版 MCP npm 方案，2026-11-20；§14 CORE_VERSION 同步与 author，2026-11-20；§13 doctor 日志导出，2026-11-20；§12 高级 settings，2026-11-20；§11 会话手动排序，2026-11-20；§10 逐模型默认思考档位，2026-11-20；§9 正确性补口与版本控制，2026-11-20），历史条目不作为现状依据。
+7. [acceptance.md](acceptance.md) — 验证记录；先读最新条目（§19 Windows NSIS 自动更新通道，2026-11-22；§18 Windows portable 与 UI 截图基线，2026-11-20；§17 自定义主题与动效统一，2026-11-20；§16 会话树切换节点与 MCP 逐工具调用态，2026-11-20；§15 打包版 MCP npm 方案，2026-11-20；§14 CORE_VERSION 同步与 author，2026-11-20；§13 doctor 日志导出，2026-11-20；§12 高级 settings，2026-11-20；§11 会话手动排序，2026-11-20；§10 逐模型默认思考档位，2026-11-20；§9 正确性补口与版本控制，2026-11-20），历史条目不作为现状依据。
 
 补充参考：[architecture.md](architecture.md)（分层与 RPC 链路）、[desktop-runtime-contract.md](desktop-runtime-contract.md)（RPC 契约）、[apps/pispider-desktop/README.md](../apps/pispider-desktop/README.md)（Electron 运行链路与 IPC）。
 
@@ -80,7 +81,7 @@
 
 ### 检查与测试命令（五项）
 
-最近一次记录见 acceptance.md §7（2026-11-20）；改动后应复跑：
+最近一次记录见 acceptance.md §19（2026-11-22）；改动后应复跑：
 
 | # | 命令 | 最近记录结果 |
 | --- | --- | --- |
@@ -88,7 +89,7 @@
 | 2 | 根目录 `npm run pispider:check` | exit 0 |
 | 3 | 根目录 `npm run pispider:test` | 45 tests / 44 pass / 1 skipped / 0 fail |
 | 4 | 根目录 `node --test scripts/pispider-launcher.test.mjs scripts/pispider-migrate.test.mjs` | 14/14 pass |
-| 5 | `cd apps/pispider-desktop; npm test` | 63/63 pass |
+| 5 | `cd apps/pispider-desktop; npm test` | 71/71 pass |
 
 桌面端没有完整 UI 自动化测试；主题卡已有组件级 HTML 单测与 5 张截图基线，其余 UI 改动仍需实际启动 Electron 覆盖主窗口、输入框发送 / 停止、二次窗口与对应面板读写（[development.md](development.md) §8）。
 
@@ -153,7 +154,7 @@
 | # | 事项 | 阻塞依赖 | 理由 / 判定 |
 | --- | --- | --- | --- |
 | P2-12 | 动效统一、自定义主题导入 | 已完成（2026-11-20） | 视觉打磨：设置页导入 JSON 主题（22 个颜色变量、亮 / 暗 palette、64 KB 上限），导入 / 恢复同步双窗口并持久化 `desktop.json`；两套 CSS 动效时长统一走 tokens |
-| P2-13 | 代码签名与自动更新（electron-updater） | 外部阻塞：证书 / publish 服务 | 对外分发基础设施 |
+| P2-13 | 代码签名与自动更新（electron-updater） | 自动更新通道已接（2026-11-22）；签名 / 回滚 / 灰度仍待做；真实跨版本更新由用户后续自测 | Windows NSIS 通过 GitHub Releases 更新：`electron-updater@6.8.11`、更新横幅、下载进度、跳过版本、手动下载兜底；draft release 由 `desktop-v*` tag 触发。签名、自动回退、灰度遥测和 `0.1.0 → 0.1.1` 端到端测试未完成 |
 | P2-14 | macOS / Linux 包与 portable 单文件目标 | Windows portable 已完成（2026-11-20）；NSIS 已完成静默安装 / 卸载冒烟；Linux / macOS 待对应平台构建环境 | 跨平台分发；Windows x64 现有 NSIS + portable + win-unpacked |
 
 ## d. 刻意不做清单

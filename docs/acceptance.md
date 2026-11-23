@@ -226,7 +226,7 @@ npm run pispider:desktop
 - 技能和提示词变更需要手动点击“重载 Agent”；不会自动重置当前会话；
 - MCP OAuth 登录/登出与单服务器热重连已通过 `/mcp` 扩展命令接入；逐工具启停列表已接并验证写回，运行时逐工具状态订阅仍未暴露；项目级 `.pi/mcp.json` 已支持列表、读写、启停和逐服务器检查，需要信任项目并重载 Agent 才会加载；
 - 模型支持 API Key 和自定义端点；模型搜索、模型 / Thinking 循环、模型作用域已接；provider OAuth 已接 Kimi For Coding、OpenRouter、OpenAI，真实账号授权完成和登录后推理仍待回归；测试连接和真实推理测试已接；
-- 未做安装器、自动更新和应用图标。
+- 安装器、应用图标和 Windows NSIS 自动更新通道已接；代码签名、真实跨版本更新、失败回滚和灰度未完成。
 
 ## 3. 配置迁移验证
 
@@ -271,7 +271,7 @@ npm run pispider:desktop
 - 真实交互会话中的 `/ps` 命令没有逐条人工执行；
 - Computer Use 已作为可选内置扩展通过加载、helper 安装、`diagnostics` 和 `listRoots` 验证，但尚未完成 `observe_ui` → `act_ui` 的端到端交互验收；
 - 指定浏览器操控、站点与本地 Node 联调尚未实现；
-- 桌面端已配置并验证自定义 provider；仍只能通过本地 Electron 启动，尚未打包成安装器，也尚未做自动更新和应用图标；
+- 桌面端已配置并验证自定义 provider；Windows NSIS 安装包、应用图标和 GitHub Releases 自动更新通道已接；代码签名、真实跨版本更新、失败回滚和灰度未完成；
 - 第一版 Skill 只支持目录导入；
 - 没有本地 Web 控制台；
 - `pispider` section 的请求级验证仍只到 Pi 扩展 API 和真实 prompt 层；未抓取 Provider 原始请求确认注入位置；
@@ -316,7 +316,7 @@ npm run pispider:desktop
 
 ### 遗留项
 
-- 可执行文件与安装包代码签名；electron-updater 自动更新；macOS / Linux 构建目标；portable 单文件目标；`package.json` 暂无 `author` 字段（构建仅警告）。
+- 可执行文件与安装包代码签名；真实跨版本自动更新、失败回滚和灰度；macOS / Linux 构建目标；`package.json` 暂无 `author` 字段（构建仅警告）。
 
 ## 8. 文档梳理与一致性核对（2026-11-20）
 
@@ -361,7 +361,7 @@ npm run pispider:desktop
 ### 修正的过时声明要点
 
 - MCP：服务器级连接 live state（RPC `mcp_status` 快照 + `mcp_status_changed` 推送原地更新）已接；此前“只有配置层 `toolExposure` 和桌面自定义检查”的表述删除；单工具运行时状态订阅仍缺上游数据。
-- 打包与图标：NSIS 安装包 `PiSpider Setup <version>.exe`、`win-unpacked/PiSpider.exe` 与 `build/icon.ico` 已落地；未做项仅代码签名、自动更新、macOS / Linux 目标、portable；NSIS 安装流程本身尚未执行安装冒烟，仅便携版经最小 PATH + CDP 只读冒烟。
+- 打包与图标：NSIS 安装包 `PiSpider Setup <version>.exe`、`win-unpacked/PiSpider.exe` 与 `build/icon.ico` 已落地；Windows NSIS 自动更新通道已接（2026-11-22，见 §19）；未做项为代码签名、真实跨版本更新、失败回滚、灰度、macOS / Linux 目标。
 - 权限作用域：单会话权限已接并验收，不再列入缺口。
 - 斜杠命令：24 个内置命令在桌面层发送前本地拦截执行，计入桌面测试 43/43；扩展 / 模板 / 技能命令仍走 RPC `get_commands` + prompt。
 - 测试口径：桌面 `npm test` 43/43；扩展包 `pispider:test` 45 tests / 44 pass / 1 skipped / 0 fail；launcher + migrate 14/14（§7 最近记录）。
@@ -881,3 +881,50 @@ npm run pispider:desktop
 - 代码签名、SmartScreen 信誉、electron-updater 自动更新仍阻塞于证书 / publish 服务（P2-13）。
 - Linux（AppImage / deb）与 macOS（dmg / zip、Developer ID / 公证）缺对应构建环境，未开始。
 - 截图基线目前覆盖主题卡；消息列表、二次窗口整页等更大范围基线尚未建立。
+
+## 19. Windows NSIS 自动更新通道（2026-11-22）
+
+### 落地内容
+
+- `electron-builder.yml` 新增 GitHub publish：`owner=wangh00`、`repo=PiSpider`、`tagNamePrefix=desktop-v`、`channel=latest`、`releaseType=draft`。
+- 新增 `update-manager.cjs`：仅打包后的 Windows NSIS 启用；`autoDownload=false`、`autoInstallOnAppQuit=false`、`allowPrerelease=false`、`allowDowngrade=false`；启动 5 秒后检查，之后每 6 小时；跳过版本写入 `desktop.json.updateSkipVersion`。
+- 新增主进程 IPC `updates:get-state` / `updates:check` / `updates:download` / `updates:install` / `updates:skip`，状态通过 `update:state` 推送；`app:info` 增加 `version` / `packaged`。
+- 渲染层输入区上方新增更新横幅：available / downloading / downloaded / error / installing；手动下载固定指向 `https://github.com/wangh00/PiSpider/releases/latest`；命令面板新增“设置 → 检查更新”。
+- 自动检查失败只写诊断日志、不显示横幅；手动检查或下载失败才显示错误态。
+- 新增 `.github/workflows/desktop-release.yml`：`desktop-v*.*.*` tag 触发，Windows runner 构建 NSIS 并创建 draft release，校验 tag 与 `apps/pispider-desktop/package.json.version` 一致。
+
+### 构建与产物验证
+
+- `npm run dist:win:nsis --workspace apps/pispider-desktop` 退出码 0；日志包含 `building target=nsis`，所有签名步骤为 `no code signing certificate configured, signing is skipped`。
+- `release/latest.yml`：version `0.1.0`，file `PiSpider-Setup-0.1.0.exe`，size `156,720,837`；本地 `PiSpider Setup 0.1.0.exe` 的 SHA-512 与 `latest.yml` 完全一致，size 一致。GitHub 上传使用安全名 `PiSpider-Setup-0.1.0.exe`。
+- `release/win-unpacked/resources/app-update.yml` 存在，包含 GitHub owner / repo / channel / `tagNamePrefix` / `updaterCacheDirName`。
+- `app.asar` 含 `update-manager.cjs`、`main.cjs`、`preload.cjs`、`node_modules/electron-updater` 和 `node_modules/builder-util-runtime`；asar 内 `update-manager.cjs` 与 `renderer/app.js` 均包含最新 `showError` 逻辑。
+- 安装包 SHA256 `BD5895A5711084E34489E5A162BC1EF647FFC88EE7F8987F170BAAD369621FDA`。
+
+### 打包实例更新状态
+
+- 隔离 `PISPIDER_HOME=E:\mygit\SpiderBuddy\.artifacts\update-packed-home`、`--user-data-dir=...\update-packed-userdata2`、CDP `9356` 启动 `win-unpacked/PiSpider.exe`。
+- `app:info` 返回 `version: "0.1.0"`、`packaged: true`；更新状态 `enabled: true`、`reason: "ready"`、`status: "error"`、`error: "No published versions on GitHub"`、`showError: false`，`#updateBanner.hidden` 为 `true`。
+- 手动调用 `checkForUpdates(true)` 后同一错误变为 `showError: true`，横幅显示“更新检查失败 / No published versions on GitHub / 重试 / 手动下载 / ×”；截图 `update-banner-error.png`（开发态）、`update-banner-packaged-error.png`（打包态）。
+- 开发模式状态为 `enabled: false`、`reason: "dev"`、`status: "disabled"`，横幅隐藏；available / downloading 横幅已用注入状态截图验证（`update-banner.png`、`update-banner-downloading.png`）。
+
+### 自动化检查
+
+| 命令 | 结果 |
+| --- | --- |
+| 根 `npm run check` | exit 0（biome 2575 文件、tsc、browser-smoke 等全过） |
+| `node --test apps/pispider-desktop/test/update-manager.test.mjs` | 8/8 pass |
+| `npm test --workspace apps/pispider-desktop` | 71/71 pass |
+| `node --test scripts/pispider-launcher.test.mjs scripts/pispider-migrate.test.mjs` | 14/14 pass |
+| `npm run check:core-version` | CORE_VERSION 1.5.2 三处一致 |
+| `npm run check:pinned-deps` | exit 0 |
+| `npm run check:runtime-deps` | exit 0 |
+
+本轮未创建 `desktop-v*` tag、未运行 GitHub Actions、未创建真实 GitHub Release，因此真实 `0.1.0 → 0.1.1` 下载 / 安装链路仍未验证。`desktop-release.yml` 实跑留待发布前补验。
+
+### 关键约束
+
+- electron-updater 的 GitHub provider 读取仓库 `/releases/latest`，不使用 `tagNamePrefix`；桌面 release 必须是仓库当前最新的非 draft、非 prerelease release，否则会报无 `latest.yml`。发布后需手动把 draft 改为 published。
+- `releaseType=draft`：工作流成功只生成 draft，客户端在发布前看不到。
+- 代码签名仍未解决；未签名 NSIS 更新是否被 electron-updater 接受、SmartScreen 是否拦截均未实测。
+- 失败回滚、灰度遥测和 macOS / Linux 更新未实现；灰度设计见 [desktop-update.md](desktop-update.md)。

@@ -31,6 +31,8 @@ const {
 
 const { createMcpToolRuntimeTracker } = require("./mcp-tool-runtime.cjs");
 const { normalizeCustomTheme } = require("./theme-store.cjs");
+const { createUpdateManager, MANUAL_DOWNLOAD_URL } = require("./update-manager.cjs");
+const { autoUpdater } = require("electron-updater");
 
 const {
   validateHtmlExportPath,
@@ -68,6 +70,7 @@ let runtimePaths = null;
 let agent = null;
 let quitting = false;
 let shareInFlight = false;
+let updateManager = null;
 const panelWindows = new Map();
 let activeOAuthLogin = null;
 let customTheme = null;
@@ -3903,7 +3906,48 @@ ipcMain.handle("app:info", async () => {
     platform: process.platform,
     electron: process.versions.electron,
     node: process.versions.node,
+    version: app.getVersion(),
+    packaged: app.isPackaged,
   };
+});
+
+function currentUpdateState() {
+  return (
+    updateManager?.getState() ?? {
+      enabled: false,
+      reason: "starting",
+      status: "disabled",
+      currentVersion: app.getVersion(),
+      availableVersion: null,
+      releaseName: "",
+      releaseNotes: "",
+      releaseDate: null,
+      progress: null,
+      error: "",
+      showError: false,
+      manualDownloadUrl: MANUAL_DOWNLOAD_URL,
+      skippedVersion: "",
+      lastCheckedAt: null,
+    }
+  );
+}
+
+ipcMain.handle("updates:get-state", () => currentUpdateState());
+ipcMain.handle("updates:check", async (_event, manual) => {
+  if (!updateManager) return currentUpdateState();
+  return updateManager.check({ manual: Boolean(manual) });
+});
+ipcMain.handle("updates:download", async () => {
+  if (!updateManager) return currentUpdateState();
+  return updateManager.download();
+});
+ipcMain.handle("updates:install", async () => {
+  if (!updateManager) return currentUpdateState();
+  return updateManager.install();
+});
+ipcMain.handle("updates:skip", async () => {
+  if (!updateManager) return currentUpdateState();
+  return updateManager.skipVersion();
 });
 
 ipcMain.handle("system:diagnostics", async () => collectDiagnosticsData());
@@ -4650,6 +4694,15 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = "light";
   await loadCustomTheme();
   await createWindow();
+  updateManager = createUpdateManager({
+    app,
+    autoUpdater,
+    readSettings: readDesktopSettings,
+    writeSettings: writeDesktopSettings,
+    log: (level, message) => recordDiagnostic(level, "update", message),
+  });
+  updateManager.subscribe((state) => send("update:state", state));
+  await updateManager.init();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow().catch(() => {});
   });
@@ -4663,6 +4716,8 @@ app.on("before-quit", async (event) => {
   if (quitting) return;
   quitting = true;
   event.preventDefault();
+  updateManager?.dispose();
+  updateManager = null;
   await saveWindowState().catch(() => {});
   if (activeOAuthLogin) {
     try {

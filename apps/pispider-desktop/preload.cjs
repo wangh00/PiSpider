@@ -6,6 +6,11 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("pispider", {
   getInfo: () => ipcRenderer.invoke("app:info"),
+  getUpdateState: () => ipcRenderer.invoke("updates:get-state"),
+  checkForUpdates: (manual = true) => ipcRenderer.invoke("updates:check", manual),
+  downloadUpdate: () => ipcRenderer.invoke("updates:download"),
+  installUpdate: () => ipcRenderer.invoke("updates:install"),
+  skipUpdate: () => ipcRenderer.invoke("updates:skip"),
   getDiagnostics: () => ipcRenderer.invoke("system:diagnostics"),
   exportDiagnostics: (targetPath) => ipcRenderer.invoke("system:export-diagnostics", targetPath),
   listSessions: () => ipcRenderer.invoke("sessions:list"),
@@ -207,5 +212,10 @@ contextBridge.exposeInMainWorld("pispider", {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("agent:reloaded", listener);
     return () => ipcRenderer.removeListener("agent:reloaded", listener);
+  },
+  onUpdateState: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("update:state", listener);
+    return () => ipcRenderer.removeListener("update:state", listener);
   },
 });

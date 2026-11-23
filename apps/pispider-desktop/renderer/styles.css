@@ -2103,6 +2103,130 @@ a:hover {
   background: color-mix(in srgb, currentColor 12%, transparent);
 }
 
+.update-banner {
+  display: flex;
+  width: min(860px, 100%);
+  margin: 0 auto 8px;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  background: var(--panel-soft);
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+.update-banner[hidden] {
+  display: none;
+}
+
+.update-banner-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.update-banner-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.update-banner-detail {
+  margin-top: 2px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.update-progress {
+  height: 3px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--border);
+}
+
+.update-progress span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--motion-fast) var(--ease-standard);
+}
+
+.update-banner-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+}
+
+.update-action,
+.update-dismiss {
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--text-soft);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.update-action:hover,
+.update-dismiss:hover {
+  border-color: var(--muted-2);
+  color: var(--text);
+}
+
+.update-action.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.update-action.primary:hover {
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+  opacity: 0.86;
+}
+
+.update-dismiss {
+  width: 24px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  font-size: 16px;
+}
+
+.update-banner.error {
+  border-left-color: var(--danger);
+}
+
+.update-banner.error .update-banner-title {
+  color: var(--danger);
+}
+
+.update-banner.installing .update-banner-actions {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .update-banner {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .update-banner-actions {
+    width: 100%;
+  }
+}
+
 .composer {
   width: min(860px, 100%);
   margin: 0 auto;

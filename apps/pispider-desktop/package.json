@@ -12,6 +12,7 @@
     "mcp-catalog.cjs",
     "mcp-tool-runtime.cjs",
     "theme-store.cjs",
+    "update-manager.cjs",
     "slash-helpers.cjs",
     "doctor-report.cjs",
     "packaged-runtime.cjs",
@@ -25,7 +26,9 @@
     "build:mermaid": "node scripts/build-mermaid-runtime.mjs",
     "prepare:packaged": "node scripts/prepare-packaged-runtime.mjs",
     "dist:win": "npm run prepare:packaged && electron-builder --win",
+    "dist:win:nsis": "npm run prepare:packaged && electron-builder --win nsis",
     "dist:win:portable": "npm run prepare:packaged && electron-builder --win portable",
+    "release:win": "npm run prepare:packaged && electron-builder --win nsis --publish always",
     "ui:baseline": "electron test/ui-baseline.cjs",
     "test": "node --test test/*.test.mjs",
     "start": "electron .",
@@ -38,5 +41,8 @@
   },
   "engines": {
     "node": ">=22.19.0"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11"
   }
 }

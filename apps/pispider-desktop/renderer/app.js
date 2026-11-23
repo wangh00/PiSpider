@@ -111,6 +111,8 @@ const state = {
   extensionDialogs: [],
   activeExtensionDialog: null,
   extensionDialogTimer: 0,
+  update: null,
+  updateDismissedVersion: "",
 };
 
 let fileSuggestionItems = [];
@@ -1220,6 +1222,135 @@ function hideStatusBanner(tone = "") {
   statusBannerTone = "";
 }
 
+function formatBytes(value) {
+  const bytes = Number(value) || 0;
+  if (bytes <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  const amount = bytes / 1024 ** index;
+  return `${amount >= 10 || index === 0 ? Math.round(amount) : amount.toFixed(1)} ${units[index]}`;
+}
+
+function summarizeUpdateNotes(value) {
+  return String(value || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 180);
+}
+
+function renderUpdateBanner(nextState) {
+  const banner = $("updateBanner");
+  if (!banner) return;
+  state.update = nextState && typeof nextState === "object" ? nextState : null;
+  const update = state.update;
+  const status = update?.status;
+  const visibleStatuses = new Set(["available", "downloading", "downloaded", "error", "installing"]);
+  if (!update?.enabled || !visibleStatuses.has(status) || (status === "error" && !update.showError)) {
+    banner.hidden = true;
+    return;
+  }
+  if (
+    status === "available" &&
+    update.availableVersion &&
+    update.availableVersion === state.updateDismissedVersion
+  ) {
+    banner.hidden = true;
+    return;
+  }
+
+  const version = update.availableVersion ? ` v${update.availableVersion}` : "";
+  const title = $("updateTitle");
+  const detail = $("updateDetail");
+  const primary = $("updatePrimary");
+  const manual = $("updateManual");
+  const skip = $("updateSkip");
+  const progress = $("updateProgress");
+  const progressBar = $("updateProgressBar");
+
+  banner.hidden = false;
+  banner.className = `update-banner ${status === "error" ? "error" : ""} ${status === "installing" ? "installing" : ""}`.trim();
+  primary.hidden = true;
+  primary.textContent = "";
+  manual.hidden = false;
+  skip.hidden = true;
+  progress.hidden = true;
+  progressBar.style.width = "0%";
+
+  if (status === "available") {
+    title.textContent = `发现新版本${version}`;
+    detail.textContent = summarizeUpdateNotes(update.releaseNotes) || "新版本已准备好下载。";
+    primary.hidden = false;
+    primary.textContent = "下载更新";
+    skip.hidden = false;
+    return;
+  }
+
+  if (status === "downloading") {
+    const percent = Math.max(0, Math.min(100, Number(update.progress?.percent) || 0));
+    const transferred = formatBytes(update.progress?.transferred);
+    const total = formatBytes(update.progress?.total);
+    const speed = Number(update.progress?.bytesPerSecond) > 0
+      ? `${formatBytes(update.progress.bytesPerSecond)}/s`
+      : "";
+    title.textContent = `正在下载${version}`;
+    detail.textContent = total !== "0 B" ? `${percent.toFixed(0)}% · ${transferred} / ${total}${speed ? ` · ${speed}` : ""}` : "正在连接下载源…";
+    manual.hidden = true;
+    progress.hidden = false;
+    progressBar.style.width = `${percent}%`;
+    return;
+  }
+
+  if (status === "downloaded") {
+    title.textContent = `更新${version}已下载`;
+    detail.textContent = "重启后完成安装；当前会话不会丢失。";
+    primary.hidden = false;
+    primary.textContent = "重启并安装";
+    skip.hidden = true;
+    return;
+  }
+
+  if (status === "installing") {
+    title.textContent = "正在安装更新";
+    detail.textContent = "应用将自动重启。";
+    return;
+  }
+
+  title.textContent = "更新检查失败";
+  detail.textContent = update.error || "无法连接更新源，可手动下载安装包。";
+  primary.hidden = false;
+  primary.textContent = "重试";
+}
+
+async function checkForUpdates(manual = true) {
+  if (typeof window.pispider.checkForUpdates !== "function") {
+    showToast("当前版本不支持检查更新", "warning");
+    return;
+  }
+  try {
+    const response = await window.pispider.checkForUpdates(manual);
+    renderUpdateBanner(response);
+    if (response?.status === "not-available") showToast("当前已是最新版本");
+    else if (response?.status === "disabled") {
+      showToast("当前安装方式不支持自动更新，请手动下载安装包", "warning");
+    } else if (response?.status === "error") {
+      showToast(response.error || "检查更新失败", "error");
+    }
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+function openManualUpdate() {
+  const url = state.update?.manualDownloadUrl;
+  if (!url) {
+    showToast("更新下载地址不可用", "warning");
+    return;
+  }
+  window.pispider.openExternal(url).catch((error) => showToast(error.message, "error"));
+}
+
 function handleMcpCommandState(payload) {
   const actionLabels = { login: "登录", logout: "登出", reconnect: "重连" };
   const actionLabel = actionLabels[payload?.action];
@@ -1317,6 +1448,7 @@ function paletteActions() {
     { group: "资源", label: "扩展与包", detail: "打开扩展和 Pi package 管理窗口", run: () => openSecondary("extensions") },
     { group: "资源", label: "运行状态", detail: "打开状态窗口", run: () => openSecondary("status") },
     { group: "设置", label: "设置", detail: "打开设置窗口", hint: "Ctrl+,", run: () => openSecondary("settings") },
+    { group: "设置", label: "检查更新", detail: "从 GitHub Releases 检查新版本", run: () => checkForUpdates(true) },
     { group: "设置", label: "切换主题", detail: "在浅色 / 深色之间切换", run: () => applyTheme(state.theme === "dark" ? "light" : "dark") },
     { group: "设置", label: "外部编辑器写提示", detail: "把当前输入交给外部编辑器", hint: "Ctrl+G", run: () => editPromptExternally() },
     { group: "视图", label: "放大 10%", detail: `当前 ${Math.round(state.zoomFactor * 100)}%`, hint: "Ctrl++", run: () => stepZoom(0.1) },
@@ -5963,6 +6095,37 @@ function bindEvents() {
     applyCustomTheme();
     if (document.querySelector(".mermaid-block")) resetMermaidBlocks();
   });
+  window.pispider.onUpdateState?.((payload) => renderUpdateBanner(payload));
+  $("updatePrimary").addEventListener("click", async () => {
+    const update = state.update;
+    if (!update) return;
+    try {
+      if (update.status === "available") {
+        renderUpdateBanner(await window.pispider.downloadUpdate());
+      } else if (update.status === "downloaded") {
+        renderUpdateBanner(await window.pispider.installUpdate());
+      } else if (update.status === "error") {
+        await checkForUpdates(true);
+      }
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  });
+  $("updateManual").addEventListener("click", openManualUpdate);
+  $("updateSkip").addEventListener("click", async () => {
+    try {
+      const response = await window.pispider.skipUpdate();
+      state.updateDismissedVersion = response?.availableVersion || "";
+      renderUpdateBanner(response);
+      showToast("已跳过此版本");
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  });
+  $("updateDismiss").addEventListener("click", () => {
+    state.updateDismissedVersion = state.update?.availableVersion || "";
+    $("updateBanner").hidden = true;
+  });
   $("newTaskButton").addEventListener("click", newTask);
   $("changesBody").addEventListener("click", handleCodeAction);
   $("refreshSessionsButton").addEventListener("click", refreshSessions);
@@ -6839,6 +7002,7 @@ async function init() {
   setPanel(state.panelOpen && window.innerWidth >= PANEL_COLLAPSE_WIDTH, false);
   setRightTab(state.rightTab);
   bindEvents();
+  window.pispider.getUpdateState?.().then((response) => renderUpdateBanner(response)).catch(() => {});
   window.pispider.getZoom?.().then((response) => {
     const factor = Number(response?.factor);
     if (Number.isFinite(factor)) state.zoomFactor = factor;
