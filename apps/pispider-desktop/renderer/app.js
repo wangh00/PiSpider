@@ -247,17 +247,18 @@ function contentToText(content) {
 
 function renderMarkdownInline(value) {
   const codeSpans = [];
+  const nonce = (Math.random().toString(36).slice(2) + "abcdefgh").slice(0, 8);
   let text = String(value ?? "").replace(/`([^`\n]+)`/g, (_match, code) => {
     const index = codeSpans.length;
     codeSpans.push(code);
-    return `@@PS_INLINE_CODE_${index}@@`;
+    return `@@PS_INLINE_CODE_${nonce}_${index}@@`;
   });
   text = escapeHtml(text)
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
     .replace(/~~([^~]+)~~/g, "<del>$1</del>")
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
     .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
-  return text.replace(/@@PS_INLINE_CODE_(\d+)@@/g, (_match, index) => {
+  return text.replace(new RegExp(`@@PS_INLINE_CODE_${nonce}_(\\d+)@@`, "g"), (_match, index) => {
     return `<code>${escapeHtml(codeSpans[Number(index)])}</code>`;
   });
 }
@@ -434,7 +435,7 @@ function isMarkdownBlockStart(lines, index) {
   const text = lines[index] ?? "";
   const trimmed = text.trim();
   if (!trimmed) return false;
-  if (/^@@PS_CODE_\d+@@$/.test(trimmed)) return true;
+  if (/^@@PS_CODE_[a-z0-9]+_\d+@@$/.test(trimmed)) return true;
   if (/^#{1,6}[ \t]+/.test(trimmed)) return true;
   if (/^>[ \t]?/.test(trimmed)) return true;
   if (/^([-*+]|\d+\.)[ \t]+/.test(trimmed)) return true;
@@ -462,7 +463,7 @@ function renderMarkdownBlocks(source, codeBlocks) {
       continue;
     }
 
-    const codeMatch = /^@@PS_CODE_(\d+)@@$/.exec(trimmed);
+    const codeMatch = /^@@PS_CODE_[a-z0-9]+_(\d+)@@$/.exec(trimmed);
     if (codeMatch) {
       flushParagraph();
       const block = codeBlocks[Number(codeMatch[1])];
@@ -527,10 +528,11 @@ function renderMarkdownBlocks(source, codeBlocks) {
 function renderMarkdown(value) {
   const source = String(value ?? "").replace(/\r\n?/g, "\n");
   const codeBlocks = [];
+  const nonce = (Math.random().toString(36).slice(2) + "abcdefgh").slice(0, 8);
   const text = source.replace(/```([A-Za-z0-9_+-]*)[ \t]*\n([\s\S]*?)```/g, (_match, language, code) => {
     const index = codeBlocks.length;
     codeBlocks.push({ language, code: code.replace(/\n$/, "") });
-    return `\n\n@@PS_CODE_${index}@@\n\n`;
+    return `\n\n@@PS_CODE_${nonce}_${index}@@\n\n`;
   });
   return renderMarkdownBlocks(text, codeBlocks);
 }

@@ -81,6 +81,14 @@ test("decorates server status with per-tool runtime and ignores non-MCP events",
   );
 });
 
+test("disambiguates server names that contain double underscores", () => {
+  const tracker = createMcpToolRuntimeTracker(() => "t");
+  tracker.decorate({ servers: [{ name: "my__srv", state: "connected", tools: ["do"] }], errors: [] });
+  tracker.handleEvent({ type: "tool_execution_start", toolCallId: "c1", toolName: "mcp__my__srv__do" });
+  assert.ok(tracker.snapshotForServer("my__srv").do);
+  assert.deepEqual(tracker.snapshotForServer("my"), {});
+});
+
 test("settle marks interrupted calls and reset clears state", () => {
   let tick = 0;
   const tracker = createMcpToolRuntimeTracker(() => `t${++tick}`);

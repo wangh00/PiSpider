@@ -319,9 +319,9 @@ async function loadZoomFactor() {
 
 async function setAppZoomFactor(value) {
   appZoomFactor = normalizeZoomFactor(value);
-  const settings = await readDesktopSettings().catch(() => ({}));
-  settings.zoomFactor = appZoomFactor;
-  await writeDesktopSettings(settings);
+  await updateDesktopSettings((settings) => {
+    settings.zoomFactor = appZoomFactor;
+  });
   for (const win of BrowserWindow.getAllWindows()) applyZoomToWindow(win);
   return appZoomFactor;
 }
@@ -341,9 +341,9 @@ async function loadDensity() {
 
 async function setAppDensity(value) {
   appDensity = normalizeDensity(value);
-  const settings = await readDesktopSettings().catch(() => ({}));
-  settings.uiDensity = appDensity;
-  await writeDesktopSettings(settings);
+  await updateDesktopSettings((settings) => {
+    settings.uiDensity = appDensity;
+  });
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
       win.webContents.send("ui:density-changed", appDensity);
@@ -403,6 +403,43 @@ async function writeDesktopSettings(settings) {
   await writeJsonObject(paths.desktopSettingsPath, settings);
 }
 
+// Atomic writes alone do not prevent lost updates: two handlers can read the
+// same base, mutate different fields, and the later write drops the earlier
+// one. Serialize every read-modify-write transaction per file.
+const jsonUpdateQueues = new Map();
+const SKIP_JSON_WRITE = Symbol("skip-json-write");
+
+function queueJsonUpdate(key, transaction) {
+  const previous = jsonUpdateQueues.get(key) ?? Promise.resolve();
+  const run = previous.then(transaction, transaction);
+  jsonUpdateQueues.set(
+    key,
+    run.then(
+      () => {},
+      () => {},
+    ),
+  );
+  return run;
+}
+
+function updateDesktopSettings(mutate) {
+  return queueJsonUpdate("desktop.json", async () => {
+    const settings = await readDesktopSettings();
+    const result = await mutate(settings);
+    if (result !== SKIP_JSON_WRITE) await writeDesktopSettings(settings);
+    return result;
+  });
+}
+
+function updateCoreJsonFile(targetPath, label, mutate) {
+  return queueJsonUpdate(targetPath, async () => {
+    const value = await readJsonObject(targetPath, label);
+    const result = await mutate(value);
+    if (result !== SKIP_JSON_WRITE) await writeJsonObject(targetPath, value);
+    return result;
+  });
+}
+
 function currentWorkspacePath() {
   const candidate = typeof agent?.cwd === "string" ? agent.cwd.trim() : "";
   return candidate && path.isAbsolute(candidate) ? path.normalize(candidate) : repoRoot;
@@ -429,12 +466,12 @@ async function setProjectTrustState(mode, workspacePath = currentWorkspacePath()
   if (mode !== "ask" && mode !== "trust") throw new Error("项目信任模式无效");
   const workspace = normalizeProjectPath(workspacePath);
   if (!workspace) throw new Error("项目工作区路径无效");
-  const settings = await readDesktopSettings();
-  const map = projectTrustMap(settings);
-  if (mode === "trust") map[projectKey(workspace)] = "trust";
-  else delete map[projectKey(workspace)];
-  settings.projectTrust = map;
-  await writeDesktopSettings(settings);
+  await updateDesktopSettings((settings) => {
+    const map = projectTrustMap(settings);
+    if (mode === "trust") map[projectKey(workspace)] = "trust";
+    else delete map[projectKey(workspace)];
+    settings.projectTrust = map;
+  });
   return getProjectTrustState(workspace);
 }
 
@@ -442,20 +479,23 @@ async function readProjectRegistry() {
   return normalizeProjectRegistry(await readDesktopSettings());
 }
 
-async function writeProjectRegistry(registry) {
-  const settings = await readDesktopSettings();
-  const serialize = (entry) => ({
-    path: entry.path,
-    label: entry.label,
-    ...(entry.aliases?.length ? { aliases: entry.aliases } : {}),
+async function updateProjectRegistry(compute) {
+  return updateDesktopSettings((settings) => {
+    const registry = normalizeProjectRegistry(settings);
+    const next = compute(registry);
+    const serialize = (entry) => ({
+      path: entry.path,
+      label: entry.label,
+      ...(entry.aliases?.length ? { aliases: entry.aliases } : {}),
+    });
+    settings.projects = next.projects.map(serialize);
+    settings.hiddenProjects = next.hiddenProjects.map(serialize);
+    settings.pinnedProjects = normalizePinnedProjects(next.pinnedProjects ?? settings.pinnedProjects);
+    settings.archivedProjects = normalizeArchivedProjects(
+      next.archivedProjects ?? settings.archivedProjects,
+    );
+    return next;
   });
-  settings.projects = registry.projects.map(serialize);
-  settings.hiddenProjects = registry.hiddenProjects.map(serialize);
-  settings.pinnedProjects = normalizePinnedProjects(registry.pinnedProjects ?? settings.pinnedProjects);
-  settings.archivedProjects = normalizeArchivedProjects(
-    registry.archivedProjects ?? settings.archivedProjects,
-  );
-  await writeDesktopSettings(settings);
 }
 
 async function projectRegistryState() {
@@ -480,15 +520,16 @@ async function rememberProject(workspacePath) {
   if (!target) return;
   const paths = await loadRuntimePaths();
   if (projectKey(target) === projectKey(paths.defaultWorkspaceDir)) return;
+  const key = projectKey(target);
   const registry = await readProjectRegistry();
-  const next = addProject(registry.projects, registry.hiddenProjects, target, null);
-  const archivedProjects = registry.archivedProjects.filter(
-    (entry) => projectKey(entry) !== projectKey(target),
-  );
-  const before = JSON.stringify(registry);
-  const after = JSON.stringify({ ...next, archivedProjects });
-  if (before === after) return;
-  await writeProjectRegistry({ ...next, archivedProjects });
+  const alreadyListed = registry.projects.some((entry) => entry.key === key);
+  const wasArchived = registry.archivedProjects.some((entry) => projectKey(entry) === key);
+  if (alreadyListed && !wasArchived) return;
+  await updateProjectRegistry((current) => {
+    const next = addProject(current.projects, current.hiddenProjects, target, null);
+    const archivedProjects = current.archivedProjects.filter((entry) => projectKey(entry) !== key);
+    return { ...next, archivedProjects };
+  });
   broadcast("projects:changed", { reason: "remember" });
 }
 
@@ -506,12 +547,13 @@ async function addProjectState(workspacePath, label) {
   if (projectKey(target) === projectKey(paths.defaultWorkspaceDir)) {
     throw new Error("默认空间不需要加入项目列表");
   }
-  const registry = await readProjectRegistry();
-  const next = addProject(registry.projects, registry.hiddenProjects, target, label);
-  const archivedProjects = registry.archivedProjects.filter(
-    (entry) => projectKey(entry) !== projectKey(target),
-  );
-  await writeProjectRegistry({ ...next, archivedProjects });
+  await updateProjectRegistry((registry) => {
+    const next = addProject(registry.projects, registry.hiddenProjects, target, label);
+    const archivedProjects = registry.archivedProjects.filter(
+      (entry) => projectKey(entry) !== projectKey(target),
+    );
+    return { ...next, archivedProjects };
+  });
   broadcast("projects:changed", { reason: "add" });
   return projectRegistryState();
 }
@@ -521,8 +563,7 @@ async function renameProjectState(workspacePath, label) {
   if (!target) throw new Error("项目路径无效");
   const value = String(label || "").trim();
   if (!value) throw new Error("项目名称不能为空");
-  const registry = await readProjectRegistry();
-  await writeProjectRegistry(addProject(registry.projects, registry.hiddenProjects, target, value));
+  await updateProjectRegistry((registry) => addProject(registry.projects, registry.hiddenProjects, target, value));
   broadcast("projects:changed", { reason: "rename" });
   return projectRegistryState();
 }
@@ -539,29 +580,32 @@ async function removeProjectState(workspacePath) {
   if (activeWorkspace && projectKey(target) === projectKey(activeWorkspace)) {
     throw new Error("当前项目不能从项目树移除");
   }
-  const registry = await readProjectRegistry();
-  const result = removeProject(registry.projects, registry.hiddenProjects, target);
-  const pinnedProjects = registry.pinnedProjects.filter((entry) => projectKey(entry) !== projectKey(target));
-  const archivedProjects = registry.archivedProjects.filter(
-    (entry) => projectKey(entry) !== projectKey(target),
-  );
-  await writeProjectRegistry({ ...result, pinnedProjects, archivedProjects });
+  await updateProjectRegistry((registry) => {
+    const result = removeProject(registry.projects, registry.hiddenProjects, target);
+    const pinnedProjects = registry.pinnedProjects.filter((entry) => projectKey(entry) !== projectKey(target));
+    const archivedProjects = registry.archivedProjects.filter(
+      (entry) => projectKey(entry) !== projectKey(target),
+    );
+    return { ...result, pinnedProjects, archivedProjects };
+  });
   broadcast("projects:changed", { reason: "remove" });
   return projectRegistryState();
 }
 
 async function reorderProjectState(pathsInOrder) {
-  const registry = await readProjectRegistry();
-  const nextProjects = reorderProjects(registry.projects, pathsInOrder);
-  await writeProjectRegistry({ projects: nextProjects, hiddenProjects: registry.hiddenProjects });
+  await updateProjectRegistry((registry) => ({
+    projects: reorderProjects(registry.projects, pathsInOrder),
+    hiddenProjects: registry.hiddenProjects,
+  }));
   broadcast("projects:changed", { reason: "reorder" });
   return projectRegistryState();
 }
 
 async function restoreProjectsState(pathsInOrder = null) {
-  const registry = await readProjectRegistry();
-  const result = restoreProjects(registry.projects, registry.hiddenProjects, pathsInOrder);
-  await writeProjectRegistry({ projects: result.projects, hiddenProjects: result.hiddenProjects });
+  await updateProjectRegistry((registry) => {
+    const result = restoreProjects(registry.projects, registry.hiddenProjects, pathsInOrder);
+    return { projects: result.projects, hiddenProjects: result.hiddenProjects };
+  });
   broadcast("projects:changed", { reason: "restore" });
   return projectRegistryState();
 }
@@ -573,12 +617,13 @@ async function pinProjectState(workspacePath, pinned) {
   if (projectKey(target) === projectKey(paths.defaultWorkspaceDir)) {
     throw new Error("默认空间不支持置顶");
   }
-  const registry = await readProjectRegistry();
-  const pinnedProjects = pinProject(registry.pinnedProjects, target, Boolean(pinned));
-  const archivedProjects = Boolean(pinned)
-    ? archiveProject(registry.archivedProjects, target, false)
-    : registry.archivedProjects;
-  await writeProjectRegistry({ ...registry, pinnedProjects, archivedProjects });
+  await updateProjectRegistry((registry) => {
+    const pinnedProjects = pinProject(registry.pinnedProjects, target, Boolean(pinned));
+    const archivedProjects = Boolean(pinned)
+      ? archiveProject(registry.archivedProjects, target, false)
+      : registry.archivedProjects;
+    return { ...registry, pinnedProjects, archivedProjects };
+  });
   broadcast("projects:changed", { reason: "pin" });
   return projectRegistryState();
 }
@@ -595,22 +640,23 @@ async function archiveProjectState(workspacePath, archived) {
   if (Boolean(archived) && activeWorkspace && projectKey(target) === projectKey(activeWorkspace)) {
     throw new Error("当前工作区不能归档");
   }
-  const registry = await readProjectRegistry();
-  let nextProjects = registry.projects;
-  let nextHidden = registry.hiddenProjects;
-  if (Boolean(archived) && !nextProjects.some((entry) => entry.key === projectKey(target))) {
-    ({ projects: nextProjects, hiddenProjects: nextHidden } = addProject(
-      nextProjects,
-      nextHidden,
-      target,
-      null,
-    ));
-  }
-  const archivedProjects = archiveProject(registry.archivedProjects, target, Boolean(archived));
-  const pinnedProjects = Boolean(archived)
-    ? pinProject(registry.pinnedProjects, target, false)
-    : registry.pinnedProjects;
-  await writeProjectRegistry({ projects: nextProjects, hiddenProjects: nextHidden, pinnedProjects, archivedProjects });
+  await updateProjectRegistry((registry) => {
+    let nextProjects = registry.projects;
+    let nextHidden = registry.hiddenProjects;
+    if (Boolean(archived) && !nextProjects.some((entry) => entry.key === projectKey(target))) {
+      ({ projects: nextProjects, hiddenProjects: nextHidden } = addProject(
+        nextProjects,
+        nextHidden,
+        target,
+        null,
+      ));
+    }
+    const archivedProjects = archiveProject(registry.archivedProjects, target, Boolean(archived));
+    const pinnedProjects = Boolean(archived)
+      ? pinProject(registry.pinnedProjects, target, false)
+      : registry.pinnedProjects;
+    return { projects: nextProjects, hiddenProjects: nextHidden, pinnedProjects, archivedProjects };
+  });
   broadcast("projects:changed", { reason: "archive" });
   return projectRegistryState();
 }
@@ -636,22 +682,23 @@ async function rebindProjectState(workspacePath, nextWorkspacePath) {
   if (activeWorkspace && projectKey(source) === projectKey(activeWorkspace)) {
     throw new Error("当前项目正在使用，请先切换到其他工作区再重新绑定");
   }
-  const registry = await readProjectRegistry();
-  const result = rebindProject(registry.projects, registry.hiddenProjects, source, target);
-  if (!result.rebound) throw new Error("新旧项目路径相同");
-  const pinnedProjects = registry.pinnedProjects.map((entry) =>
-    projectKey(entry) === projectKey(source) ? target : entry,
-  );
-  const wasArchived = registry.archivedProjects.some((entry) => projectKey(entry) === projectKey(source));
-  const archivedProjects = archiveProject(registry.archivedProjects, source, false);
-  const nextArchived = wasArchived
-    ? archiveProject(archivedProjects, target, true)
-    : archivedProjects;
-  await writeProjectRegistry({
-    projects: result.projects,
-    hiddenProjects: result.hiddenProjects,
-    pinnedProjects,
-    archivedProjects: nextArchived,
+  await updateProjectRegistry((registry) => {
+    const result = rebindProject(registry.projects, registry.hiddenProjects, source, target);
+    if (!result.rebound) throw new Error("新旧项目路径相同");
+    const pinnedProjects = registry.pinnedProjects.map((entry) =>
+      projectKey(entry) === projectKey(source) ? target : entry,
+    );
+    const wasArchived = registry.archivedProjects.some((entry) => projectKey(entry) === projectKey(source));
+    const archivedProjects = archiveProject(registry.archivedProjects, source, false);
+    const nextArchived = wasArchived
+      ? archiveProject(archivedProjects, target, true)
+      : archivedProjects;
+    return {
+      projects: result.projects,
+      hiddenProjects: result.hiddenProjects,
+      pinnedProjects,
+      archivedProjects: nextArchived,
+    };
   });
   broadcast("projects:changed", { reason: "rebind" });
   return projectRegistryState();
@@ -723,14 +770,14 @@ async function rememberSessionPermission(sessionPath, mode) {
   const target = path.resolve(String(sessionPath || ""));
   if (!target.startsWith(`${sessionRoot}${path.sep}`) || !target.endsWith(".jsonl")) return;
   if (!fs.existsSync(target)) return;
-  const settings = await readDesktopSettings();
-  const sessionPermissions =
-    settings.sessionPermissions && typeof settings.sessionPermissions === "object"
-      ? settings.sessionPermissions
-      : {};
-  if (typeof sessionPermissions[target] === "string") return;
-  settings.sessionPermissions = { ...sessionPermissions, [target]: normalizePermissionMode(mode) };
-  await writeDesktopSettings(settings);
+  await updateDesktopSettings((settings) => {
+    const sessionPermissions =
+      settings.sessionPermissions && typeof settings.sessionPermissions === "object"
+        ? settings.sessionPermissions
+        : {};
+    if (typeof sessionPermissions[target] === "string") return SKIP_JSON_WRITE;
+    settings.sessionPermissions = { ...sessionPermissions, [target]: normalizePermissionMode(mode) };
+  });
 }
 
 async function forgetSessionState(sessionPaths) {
@@ -740,35 +787,34 @@ async function forgetSessionState(sessionPaths) {
       .map((item) => path.resolve(item)),
   );
   if (!targets.size) return;
-  const settings = await readDesktopSettings();
-  let changed = false;
-  for (const key of ["pinnedSessions", "sessionOrder", "archivedSessions"]) {
-    if (!Array.isArray(settings[key])) continue;
-    const next = settings[key].filter(
-      (item) => typeof item === "string" && !targets.has(path.resolve(item)),
-    );
-    if (next.length !== settings[key].length) {
-      settings[key] = next;
-      changed = true;
-    }
-  }
-  if (settings.sessionPermissions && typeof settings.sessionPermissions === "object") {
-    let permissionChanged = false;
-    for (const target of targets) {
-      if (settings.sessionPermissions[target]) {
-        delete settings.sessionPermissions[target];
-        permissionChanged = true;
+  await updateDesktopSettings((settings) => {
+    let changed = false;
+    for (const key of ["pinnedSessions", "sessionOrder", "archivedSessions"]) {
+      if (!Array.isArray(settings[key])) continue;
+      const next = settings[key].filter(
+        (item) => typeof item === "string" && !targets.has(path.resolve(item)),
+      );
+      if (next.length !== settings[key].length) {
+        settings[key] = next;
+        changed = true;
       }
     }
-    if (permissionChanged) changed = true;
-  }
-  for (const key of ["pinnedSessions", "sessionOrder", "archivedSessions"]) {
-    if (Array.isArray(settings[key]) && settings[key].length === 0) {
-      delete settings[key];
-      changed = true;
+    if (settings.sessionPermissions && typeof settings.sessionPermissions === "object") {
+      for (const target of targets) {
+        if (settings.sessionPermissions[target]) {
+          delete settings.sessionPermissions[target];
+          changed = true;
+        }
+      }
     }
-  }
-  if (changed) await writeDesktopSettings(settings);
+    for (const key of ["pinnedSessions", "sessionOrder", "archivedSessions"]) {
+      if (Array.isArray(settings[key]) && settings[key].length === 0) {
+        delete settings[key];
+        changed = true;
+      }
+    }
+    return changed ? undefined : SKIP_JSON_WRITE;
+  });
 }
 
 async function getPermissionState() {
@@ -824,23 +870,23 @@ async function setPermissionState(mode) {
     .call("get_state", {}, 5_000)
     .catch(() => null);
   const sessionFile = current?.success ? String(current.data?.sessionFile || "") : "";
-  const settings = await readDesktopSettings();
-  if (sessionFile) {
-    const target = path.resolve(sessionFile);
-    const sessionPermissions =
-      settings.sessionPermissions && typeof settings.sessionPermissions === "object"
-        ? settings.sessionPermissions
-        : {};
-    settings.sessionPermissions = { ...sessionPermissions, [target]: normalized };
-  } else {
-    const projectPermissions =
-      settings.projectPermissions && typeof settings.projectPermissions === "object"
-        ? settings.projectPermissions
-        : {};
-    settings.projectPermissions = { ...projectPermissions, [agentProcess.cwd || repoRoot]: normalized };
-  }
-  delete settings.permissionMode;
-  await writeDesktopSettings(settings);
+  await updateDesktopSettings((settings) => {
+    if (sessionFile) {
+      const target = path.resolve(sessionFile);
+      const sessionPermissions =
+        settings.sessionPermissions && typeof settings.sessionPermissions === "object"
+          ? settings.sessionPermissions
+          : {};
+      settings.sessionPermissions = { ...sessionPermissions, [target]: normalized };
+    } else {
+      const projectPermissions =
+        settings.projectPermissions && typeof settings.projectPermissions === "object"
+          ? settings.projectPermissions
+          : {};
+      settings.projectPermissions = { ...projectPermissions, [agentProcess.cwd || repoRoot]: normalized };
+    }
+    delete settings.permissionMode;
+  });
   await restartAgentPreservingSession(false, normalized);
   const scope = sessionFile ? "session" : "project";
   send("permission:changed", {
@@ -1217,6 +1263,31 @@ async function setMcpEnabled(name, enabled, scope = "user") {
   return listMcpServers(scope);
 }
 
+// Kill the whole process tree: on Windows a direct child.kill() leaves
+// grandchildren (launcher->core, npx->node, pwsh->command) running.
+function killProcessTree(child) {
+  if (!child || child.killed) return;
+  if (process.platform === "win32" && child.pid) {
+    try {
+      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      killer.on("error", () => {
+        try {
+          child.kill();
+        } catch {}
+      });
+      return;
+    } catch {
+      // Fall through to a direct kill below.
+    }
+  }
+  try {
+    child.kill();
+  } catch {}
+}
+
 function probeStdioServer(name, config) {
   return new Promise((resolve) => {
     const command = String(config.command || "").trim();
@@ -1236,9 +1307,7 @@ function probeStdioServer(name, config) {
       try {
         child?.stdin?.end();
       } catch {}
-      try {
-        child?.kill();
-      } catch {}
+      if (child) killProcessTree(child);
       resolve({ name, ...report });
     };
     const timer = setTimeout(() => finish({ state: "error", tools: [], error: "连接超时（10 秒）" }), 10_000);
@@ -1312,30 +1381,63 @@ function probeStdioServer(name, config) {
 
 async function readMcpHttpMessage(response, expectedId) {
   const contentType = response.headers.get("content-type") || "";
+  if (contentType.includes("text/event-stream")) {
+    return readMcpSseMessage(response, expectedId);
+  }
   const text = await response.text();
   if (!text.trim()) return null;
-  if (contentType.includes("text/event-stream")) {
-    const events = [];
-    let data = "";
-    const parse = () => {
-      const value = data.trim();
-      data = "";
-      if (!value) return;
-      try {
-        events.push(JSON.parse(value));
-      } catch {}
-    };
-    for (const line of text.split(/\r?\n/)) {
-      if (line.startsWith("data:")) data += line.slice(5).trim();
-      else if (line === "") parse();
-    }
-    parse();
-    return events.find((message) => message.id === expectedId) || events[0] || null;
-  }
   try {
     return JSON.parse(text);
   } catch {
     throw new Error(`无法解析 HTTP MCP 响应（${contentType || "未知类型"}）`);
+  }
+}
+
+// Read an SSE response incrementally and return as soon as the expected JSON-RPC
+// message arrives. Awaiting response.text() on a kept-open stream would block
+// until the abort deadline and surface a false "connection timeout".
+async function readMcpSseMessage(response, expectedId) {
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let data = "";
+  let first = null;
+  const flush = () => {
+    const value = data.trim();
+    data = "";
+    if (!value) return null;
+    try {
+      return JSON.parse(value);
+    } catch {
+      return null;
+    }
+  };
+  const consider = (message) => {
+    if (!message) return null;
+    if (message.id === expectedId) return message;
+    if (!first) first = message;
+    return null;
+  };
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let index;
+      while ((index = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, index).replace(/\r$/, "");
+        buffer = buffer.slice(index + 1);
+        if (line.startsWith("data:")) data += line.slice(5).trim();
+        else if (line === "") {
+          const matched = consider(flush());
+          if (matched) return matched;
+        }
+      }
+    }
+    return consider(flush()) || first;
+  } finally {
+    reader.cancel().catch(() => {});
   }
 }
 
@@ -1568,14 +1670,6 @@ async function readRuleData(id) {
     raw: rule.raw,
     path: rule.path,
   };
-}
-
-async function resetPromptData(name) {
-  const paths = await loadRuntimePaths();
-  const promptsModule = await loadPispiderModule("prompts.js");
-  const result = await promptsModule.resetPromptComponents(paths.home, paths.packageRoot, [name]);
-  send("resources:changed", { kind: "prompts" });
-  return { ok: true, reset: result };
 }
 
 async function previewPromptData(promptText) {
@@ -1976,10 +2070,15 @@ async function getOrCreateDeviceId() {
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(existing)) {
     return existing;
   }
-  const deviceId = randomUUID();
-  settings.deviceId = deviceId;
-  await writeJsonObject(paths.settingsPath, settings);
-  return deviceId;
+  return updateCoreJsonFile(paths.settingsPath, "settings.json", (current) => {
+    const concurrent = typeof current.deviceId === "string" ? current.deviceId.trim() : "";
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(concurrent)) {
+      return concurrent;
+    }
+    const deviceId = randomUUID();
+    current.deviceId = deviceId;
+    return deviceId;
+  });
 }
 
 async function spawnOAuthBridge() {
@@ -2410,6 +2509,9 @@ async function exportDiagnosticsReport(requestedPath) {
   let outputPath = typeof requestedPath === "string" ? requestedPath.trim() : "";
   if (outputPath) {
     outputPath = path.resolve(outputPath);
+    if (!isWithinRoots(outputPath, await allowedFileRoots())) {
+      return { ok: false, error: "导出路径必须位于工作区或用户目录内" };
+    }
     if (!outputPath.toLowerCase().endsWith(".txt")) outputPath += ".txt";
   } else {
     const result = await dialog.showSaveDialog(mainWindow, {
@@ -2517,45 +2619,46 @@ function assertModelId(model) {
 
 async function ensureDefaultThinkingLevels() {
   const paths = await loadRuntimePaths();
-  const modelConfig = await readJsonObject(paths.modelsPath, "models.json");
-  const providers =
-    modelConfig.providers && typeof modelConfig.providers === "object" ? modelConfig.providers : null;
-  if (!providers) return;
-  let changed = false;
-  for (const provider of Object.values(providers)) {
-    if (!provider || typeof provider !== "object" || !Array.isArray(provider.models)) continue;
-    const providerApi = typeof provider.api === "string" ? provider.api : "";
-    for (const model of provider.models) {
-      if (!model || typeof model !== "object" || model.reasoning !== true) continue;
-      const thinkingMap =
-        model.thinkingLevelMap &&
-        typeof model.thinkingLevelMap === "object" &&
-        !Array.isArray(model.thinkingLevelMap)
-          ? { ...model.thinkingLevelMap }
-          : {};
-      if (thinkingMap.xhigh === undefined) {
-        thinkingMap.xhigh = "xhigh";
-        changed = true;
-      }
-      if (thinkingMap.max === undefined) {
-        thinkingMap.max = "max";
-        changed = true;
-      }
-      model.thinkingLevelMap = thinkingMap;
-      if (providerApi === "anthropic-messages") {
-        const compat =
-          model.compat && typeof model.compat === "object" && !Array.isArray(model.compat)
-            ? { ...model.compat }
+  await updateCoreJsonFile(paths.modelsPath, "models.json", (modelConfig) => {
+    const providers =
+      modelConfig.providers && typeof modelConfig.providers === "object" ? modelConfig.providers : null;
+    if (!providers) return SKIP_JSON_WRITE;
+    let changed = false;
+    for (const provider of Object.values(providers)) {
+      if (!provider || typeof provider !== "object" || !Array.isArray(provider.models)) continue;
+      const providerApi = typeof provider.api === "string" ? provider.api : "";
+      for (const model of provider.models) {
+        if (!model || typeof model !== "object" || model.reasoning !== true) continue;
+        const thinkingMap =
+          model.thinkingLevelMap &&
+          typeof model.thinkingLevelMap === "object" &&
+          !Array.isArray(model.thinkingLevelMap)
+            ? { ...model.thinkingLevelMap }
             : {};
-        if (compat.forceAdaptiveThinking !== true) {
-          compat.forceAdaptiveThinking = true;
+        if (thinkingMap.xhigh === undefined) {
+          thinkingMap.xhigh = "xhigh";
           changed = true;
         }
-        model.compat = compat;
+        if (thinkingMap.max === undefined) {
+          thinkingMap.max = "max";
+          changed = true;
+        }
+        model.thinkingLevelMap = thinkingMap;
+        if (providerApi === "anthropic-messages") {
+          const compat =
+            model.compat && typeof model.compat === "object" && !Array.isArray(model.compat)
+              ? { ...model.compat }
+              : {};
+          if (compat.forceAdaptiveThinking !== true) {
+            compat.forceAdaptiveThinking = true;
+            changed = true;
+          }
+          model.compat = compat;
+        }
       }
     }
-  }
-  if (changed) await writeJsonObject(paths.modelsPath, modelConfig);
+    return changed ? undefined : SKIP_JSON_WRITE;
+  });
 }
 
 function normalizeEnabledModels(input) {
@@ -2587,13 +2690,14 @@ async function setModelThinkingDefault(reference, level) {
     if (typeof level !== "string" || !MODEL_THINKING_LEVELS.has(level)) throw new Error("思考档位无效");
   }
   const paths = await loadRuntimePaths();
-  const settings = await readJsonObject(paths.settingsPath, "settings.json");
-  const levels = normalizeModelThinkingLevels(settings.modelThinkingLevels);
-  if (level) levels[reference] = level;
-  else delete levels[reference];
-  if (Object.keys(levels).length) settings.modelThinkingLevels = levels;
-  else delete settings.modelThinkingLevels;
-  await writeJsonObject(paths.settingsPath, settings);
+  const levels = await updateCoreJsonFile(paths.settingsPath, "settings.json", (settings) => {
+    const next = normalizeModelThinkingLevels(settings.modelThinkingLevels);
+    if (level) next[reference] = level;
+    else delete next[reference];
+    if (Object.keys(next).length) settings.modelThinkingLevels = next;
+    else delete settings.modelThinkingLevels;
+    return next;
+  });
   let restarted = false;
   if (agent?.child) {
     try {
@@ -2618,11 +2722,11 @@ async function getModelScopeState() {
 
 async function setModelScope(patterns) {
   const paths = await loadRuntimePaths();
-  const settings = await readJsonObject(paths.settingsPath, "settings.json");
   const enabledModels = normalizeEnabledModels(patterns);
-  if (enabledModels.length) settings.enabledModels = enabledModels;
-  else delete settings.enabledModels;
-  await writeJsonObject(paths.settingsPath, settings);
+  await updateCoreJsonFile(paths.settingsPath, "settings.json", (settings) => {
+    if (enabledModels.length) settings.enabledModels = enabledModels;
+    else delete settings.enabledModels;
+  });
   if (agent?.child) await restartAgentPreservingSession(true);
   return { ok: true, enabledModels };
 }
@@ -2739,21 +2843,21 @@ async function setAdvancedSettingsState(input) {
   const shareDestination = assertShareDestination(input.shareDestination);
   const compactionInput = normalizeCompactionSetting(input.compaction);
   const paths = await loadRuntimePaths();
-  const settings = await readJsonObject(paths.settingsPath, "settings.json");
-  settings.transport = input.transport;
-  if (httpProxy) settings.httpProxy = httpProxy;
-  else delete settings.httpProxy;
-  if (shellPath) settings.shellPath = shellPath;
-  else delete settings.shellPath;
-  if (defaultTools.length) settings.defaultTools = defaultTools;
-  else delete settings.defaultTools;
-  settings.sessionShareDestination = shareDestination;
-  const previousCompaction =
-    settings.compaction && typeof settings.compaction === "object" && !Array.isArray(settings.compaction)
-      ? settings.compaction
-      : {};
-  settings.compaction = { ...previousCompaction, ...compactionInput };
-  await writeJsonObject(paths.settingsPath, settings);
+  await updateCoreJsonFile(paths.settingsPath, "settings.json", (settings) => {
+    settings.transport = input.transport;
+    if (httpProxy) settings.httpProxy = httpProxy;
+    else delete settings.httpProxy;
+    if (shellPath) settings.shellPath = shellPath;
+    else delete settings.shellPath;
+    if (defaultTools.length) settings.defaultTools = defaultTools;
+    else delete settings.defaultTools;
+    settings.sessionShareDestination = shareDestination;
+    const previousCompaction =
+      settings.compaction && typeof settings.compaction === "object" && !Array.isArray(settings.compaction)
+        ? settings.compaction
+        : {};
+    settings.compaction = { ...previousCompaction, ...compactionInput };
+  });
   let restarted = false;
   let restartError = null;
   if (agent?.child) {
@@ -2890,85 +2994,85 @@ async function saveModelConfig(input) {
   }
 
   const paths = await loadRuntimePaths();
-  const auth = await readJsonObject(paths.authPath, "auth.json");
-  const existing = auth[provider];
-  const canKeepExisting =
-    existing &&
-    ((existing.type === "api_key" && typeof existing.key === "string" && existing.key.trim()) ||
-      existing.type === "oauth");
-  if (!apiKey && !canKeepExisting) {
-    throw new Error("请填写 API Key");
-  }
-  if (apiKey) {
+  await updateCoreJsonFile(paths.authPath, "auth.json", (auth) => {
+    const existing = auth[provider];
+    const canKeepExisting =
+      existing &&
+      ((existing.type === "api_key" && typeof existing.key === "string" && existing.key.trim()) ||
+        existing.type === "oauth");
+    if (!apiKey && !canKeepExisting) {
+      throw new Error("请填写 API Key");
+    }
+    if (!apiKey) return SKIP_JSON_WRITE;
     auth[provider] = { type: "api_key", key: apiKey };
-    await writeJsonObject(paths.authPath, auth);
-  }
+  });
 
   if (custom) {
-    const modelConfig = await readJsonObject(paths.modelsPath, "models.json");
-    const providers = modelConfig.providers && typeof modelConfig.providers === "object" ? modelConfig.providers : {};
-    const previous = providers[provider] && typeof providers[provider] === "object" ? providers[provider] : {};
-    const previousModels = Array.isArray(previous.models) ? previous.models : [];
-    const previousModel = previousModels.find((entry) => entry?.id === model) || {};
-    const contextWindow = Number(input.contextWindow);
-    const maxTokens = Number(input.maxTokens);
-    const modelInput = Array.isArray(input.input)
-      ? input.input.filter((kind) => kind === "text" || kind === "image")
-      : ["text"];
-    const previousThinkingMap =
-      previousModel.thinkingLevelMap &&
-      typeof previousModel.thinkingLevelMap === "object" &&
-      !Array.isArray(previousModel.thinkingLevelMap)
-        ? { ...previousModel.thinkingLevelMap }
-        : {};
-    const nextThinkingMap = { ...previousThinkingMap };
-    if (reasoningEnabled) {
-      if (typeof nextThinkingMap.xhigh !== "string" || !nextThinkingMap.xhigh.trim()) nextThinkingMap.xhigh = "xhigh";
-      if (typeof nextThinkingMap.max !== "string" || !nextThinkingMap.max.trim()) nextThinkingMap.max = "max";
-    } else {
-      delete nextThinkingMap.xhigh;
-      delete nextThinkingMap.max;
-    }
-    const previousCompat =
-      previousModel.compat && typeof previousModel.compat === "object" && !Array.isArray(previousModel.compat)
-        ? { ...previousModel.compat }
-        : {};
-    const nextCompat = { ...previousCompat };
-    if (reasoningEnabled && effectiveApi === "anthropic-messages") nextCompat.forceAdaptiveThinking = true;
-    else delete nextCompat.forceAdaptiveThinking;
-    const {
-      thinkingLevelMap: _previousThinkingMap,
-      compat: _previousCompat,
-      ...previousModelRest
-    } = previousModel;
-    const modelEntry = {
-      ...previousModelRest,
-      id: model,
-      name: displayName,
-      reasoning: reasoningEnabled,
-      input: modelInput.length ? modelInput : ["text"],
-      ...(Number.isFinite(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
-      ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { maxTokens } : {}),
-      ...(Object.keys(nextThinkingMap).length ? { thinkingLevelMap: nextThinkingMap } : {}),
-      ...(Object.keys(nextCompat).length ? { compat: nextCompat } : {}),
-    };
-    const models = previousModels.some((entry) => entry?.id === model)
-      ? previousModels.map((entry) => (entry?.id === model ? modelEntry : entry))
-      : [...previousModels, modelEntry];
-    providers[provider] = {
-      ...previous,
-      name: displayName,
-      baseUrl,
-      api: api || "openai-completions",
-      models,
-    };
-    await writeJsonObject(paths.modelsPath, { ...modelConfig, providers });
+    await updateCoreJsonFile(paths.modelsPath, "models.json", (modelConfig) => {
+      const providers = modelConfig.providers && typeof modelConfig.providers === "object" ? modelConfig.providers : {};
+      const previous = providers[provider] && typeof providers[provider] === "object" ? providers[provider] : {};
+      const previousModels = Array.isArray(previous.models) ? previous.models : [];
+      const previousModel = previousModels.find((entry) => entry?.id === model) || {};
+      const contextWindow = Number(input.contextWindow);
+      const maxTokens = Number(input.maxTokens);
+      const modelInput = Array.isArray(input.input)
+        ? input.input.filter((kind) => kind === "text" || kind === "image")
+        : ["text"];
+      const previousThinkingMap =
+        previousModel.thinkingLevelMap &&
+        typeof previousModel.thinkingLevelMap === "object" &&
+        !Array.isArray(previousModel.thinkingLevelMap)
+          ? { ...previousModel.thinkingLevelMap }
+          : {};
+      const nextThinkingMap = { ...previousThinkingMap };
+      if (reasoningEnabled) {
+        if (typeof nextThinkingMap.xhigh !== "string" || !nextThinkingMap.xhigh.trim()) nextThinkingMap.xhigh = "xhigh";
+        if (typeof nextThinkingMap.max !== "string" || !nextThinkingMap.max.trim()) nextThinkingMap.max = "max";
+      } else {
+        delete nextThinkingMap.xhigh;
+        delete nextThinkingMap.max;
+      }
+      const previousCompat =
+        previousModel.compat && typeof previousModel.compat === "object" && !Array.isArray(previousModel.compat)
+          ? { ...previousModel.compat }
+          : {};
+      const nextCompat = { ...previousCompat };
+      if (reasoningEnabled && effectiveApi === "anthropic-messages") nextCompat.forceAdaptiveThinking = true;
+      else delete nextCompat.forceAdaptiveThinking;
+      const {
+        thinkingLevelMap: _previousThinkingMap,
+        compat: _previousCompat,
+        ...previousModelRest
+      } = previousModel;
+      const modelEntry = {
+        ...previousModelRest,
+        id: model,
+        name: displayName,
+        reasoning: reasoningEnabled,
+        input: modelInput.length ? modelInput : ["text"],
+        ...(Number.isFinite(contextWindow) && contextWindow > 0 ? { contextWindow } : {}),
+        ...(Number.isFinite(maxTokens) && maxTokens > 0 ? { maxTokens } : {}),
+        ...(Object.keys(nextThinkingMap).length ? { thinkingLevelMap: nextThinkingMap } : {}),
+        ...(Object.keys(nextCompat).length ? { compat: nextCompat } : {}),
+      };
+      const models = previousModels.some((entry) => entry?.id === model)
+        ? previousModels.map((entry) => (entry?.id === model ? modelEntry : entry))
+        : [...previousModels, modelEntry];
+      providers[provider] = {
+        ...previous,
+        name: displayName,
+        baseUrl,
+        api: api || "openai-completions",
+        models,
+      };
+      modelConfig.providers = providers;
+    });
   }
 
-  const settings = await readJsonObject(paths.settingsPath, "settings.json");
-  settings.defaultProvider = provider;
-  settings.defaultModel = model;
-  await writeJsonObject(paths.settingsPath, settings);
+  await updateCoreJsonFile(paths.settingsPath, "settings.json", (settings) => {
+    settings.defaultProvider = provider;
+    settings.defaultModel = model;
+  });
 
   if (agent?.child) await restartAgentPreservingSession(false);
   else await ensureAgent().start();
@@ -3018,6 +3122,16 @@ async function checkModelConfig(input) {
   };
 }
 
+const BUILTIN_PROVIDER_BASES = {
+  deepseek: "https://api.deepseek.com",
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com",
+  openrouter: "https://openrouter.ai/api/v1",
+  "kimi-coding": "https://api.kimi.com/coding/v1",
+  "moonshotai-cn": "https://api.moonshot.cn/v1",
+  zai: "https://api.z.ai/api/paas/v4",
+};
+
 async function testModelConnection(input) {
   const provider = assertProviderId(input?.provider);
   const model = assertModelId(input?.model);
@@ -3032,16 +3146,7 @@ async function testModelConnection(input) {
     return { ok: false, message: "Google Generative AI 暂不支持连接测试" };
   }
   const providedBaseUrl = typeof input?.baseUrl === "string" ? input.baseUrl.trim() : "";
-  const builtinBases = {
-    deepseek: "https://api.deepseek.com",
-    openai: "https://api.openai.com/v1",
-    anthropic: "https://api.anthropic.com",
-    openrouter: "https://openrouter.ai/api/v1",
-    "kimi-coding": "https://api.kimi.com/coding/v1",
-    "moonshotai-cn": "https://api.moonshot.cn/v1",
-    zai: "https://api.z.ai/api/paas/v4",
-  };
-  const rawBaseUrl = custom ? providedBaseUrl : builtinBases[provider] || "";
+  const rawBaseUrl = custom ? providedBaseUrl : BUILTIN_PROVIDER_BASES[provider] || "";
   if (!/^https?:\/\//i.test(rawBaseUrl)) {
     return { ok: false, message: custom ? "自定义服务商需要有效的接口地址" : "该服务商没有可测试的接口地址" };
   }
@@ -3065,8 +3170,10 @@ async function testModelConnection(input) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15_000);
   let response;
+  let text;
   try {
     response = await fetch(modelsUrl, { headers, signal: controller.signal });
+    text = await response.text();
   } catch (error) {
     return {
       ok: false,
@@ -3076,7 +3183,6 @@ async function testModelConnection(input) {
   } finally {
     clearTimeout(timeout);
   }
-  const text = await response.text();
   let payload = null;
   try {
     payload = text ? JSON.parse(text) : null;
@@ -3124,17 +3230,8 @@ async function testModelInference(input) {
   if (api === "google-generative-ai") {
     return { ok: false, message: "Google Generative AI 暂不支持推理测试" };
   }
-  const builtinBases = {
-    deepseek: "https://api.deepseek.com",
-    openai: "https://api.openai.com/v1",
-    anthropic: "https://api.anthropic.com",
-    openrouter: "https://openrouter.ai/api/v1",
-    "kimi-coding": "https://api.kimi.com/coding/v1",
-    "moonshotai-cn": "https://api.moonshot.cn/v1",
-    zai: "https://api.z.ai/api/paas/v4",
-  };
   const providedBaseUrl = typeof input?.baseUrl === "string" ? input.baseUrl.trim() : "";
-  const rawBaseUrl = custom ? providedBaseUrl : builtinBases[provider] || "";
+  const rawBaseUrl = custom ? providedBaseUrl : BUILTIN_PROVIDER_BASES[provider] || "";
   if (!/^https?:\/\//i.test(rawBaseUrl)) {
     return { ok: false, message: custom ? "自定义服务商需要有效的接口地址" : "该服务商没有可测试的接口地址" };
   }
@@ -3163,8 +3260,10 @@ async function testModelInference(input) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 30_000);
   let response;
+  let text;
   try {
     response = await fetch(url, { method: "POST", headers, body, signal: controller.signal });
+    text = await response.text();
   } catch (error) {
     return {
       ok: false,
@@ -3174,7 +3273,6 @@ async function testModelInference(input) {
   } finally {
     clearTimeout(timeout);
   }
-  const text = await response.text();
   let payload = null;
   try {
     payload = text ? JSON.parse(text) : null;
@@ -3206,11 +3304,10 @@ async function testModelInference(input) {
 async function clearModelCredential(provider) {
   const providerId = assertProviderId(provider);
   const paths = await loadRuntimePaths();
-  const auth = await readJsonObject(paths.authPath, "auth.json");
-  if (auth[providerId]) {
+  await updateCoreJsonFile(paths.authPath, "auth.json", (auth) => {
+    if (!auth[providerId]) return SKIP_JSON_WRITE;
     delete auth[providerId];
-    await writeJsonObject(paths.authPath, auth);
-  }
+  });
   if (agent?.child) await restartAgentPreservingSession(false);
   else await ensureAgent().start();
   send("model:changed", { provider: providerId, model: null, name: null });
@@ -3244,10 +3341,18 @@ async function readProjectFile(targetPath) {
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
     throw new Error("只能查看当前工作区内的文件");
   }
-  const stat = await fsp.stat(absolute);
+  // Resolve symlinks before the containment check: a link inside the workspace
+  // pointing outside must not slip past the logical relative-path guard.
+  const realRoot = await fsp.realpath(root).catch(() => root);
+  const real = await fsp.realpath(absolute);
+  const realRelative = path.relative(realRoot, real);
+  if (!realRelative || realRelative.startsWith("..") || path.isAbsolute(realRelative)) {
+    throw new Error("只能查看当前工作区内的文件");
+  }
+  const stat = await fsp.stat(real);
   if (!stat.isFile()) throw new Error("目标不是文件");
   if (stat.size > 3 * 1024 * 1024) throw new Error("文件过大，暂不支持预览");
-  const buffer = await fsp.readFile(absolute);
+  const buffer = await fsp.readFile(real);
   if (buffer.includes(0)) throw new Error("二进制文件暂不支持预览");
   const text = buffer.toString("utf8");
   return {
@@ -3311,12 +3416,20 @@ async function readSessionFile(filePath) {
 }
 
 const sessionSearchCache = new Map();
-const SESSION_SEARCH_CACHE_LIMIT = 24;
+const SESSION_SEARCH_CACHE_LIMIT = 12;
+const SESSION_SEARCH_CACHE_BYTES = 48 * 1024 * 1024;
 const SESSION_SEARCH_LIMIT = 80;
+let sessionSearchCacheBytes = 0;
 
 function pruneSessionSearchCache() {
-  while (sessionSearchCache.size > SESSION_SEARCH_CACHE_LIMIT) {
-    sessionSearchCache.delete(sessionSearchCache.keys().next().value);
+  while (
+    sessionSearchCache.size > SESSION_SEARCH_CACHE_LIMIT ||
+    sessionSearchCacheBytes > SESSION_SEARCH_CACHE_BYTES
+  ) {
+    const oldest = sessionSearchCache.keys().next().value;
+    if (oldest === undefined) break;
+    sessionSearchCacheBytes -= sessionSearchCache.get(oldest)?.bytes ?? 0;
+    sessionSearchCache.delete(oldest);
   }
 }
 
@@ -3382,7 +3495,11 @@ async function readSessionSearchRecord(filePath) {
     messageCount,
     messages,
   };
-  sessionSearchCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, record });
+  const bytes = record.messages.reduce((total, message) => total + message.text.length * 2, 0);
+  const previous = sessionSearchCache.get(key);
+  if (previous) sessionSearchCacheBytes -= previous.bytes ?? 0;
+  sessionSearchCache.set(key, { mtimeMs: stat.mtimeMs, size: stat.size, record, bytes });
+  sessionSearchCacheBytes += bytes;
   pruneSessionSearchCache();
   return record;
 }
@@ -3434,8 +3551,11 @@ function matchSessionSearchRecord(record, parsed) {
     let best = null;
     for (const field of fields) {
       if (!field.value) continue;
+      // Bound the input so a user-supplied regex cannot backtrack over an
+      // entire multi-megabyte message and freeze the main thread.
+      const value = field.value.length > 100_000 ? field.value.slice(0, 100_000) : field.value;
       parsed.regex.lastIndex = 0;
-      const match = parsed.regex.exec(field.value);
+      const match = parsed.regex.exec(value);
       if (!match) continue;
       if (!best || field.tier < best.field.tier) best = { field, needle: match[0] };
     }
@@ -3574,10 +3694,10 @@ async function setSessionOrder(items) {
   const paths = await loadRuntimePaths();
   const root = path.resolve(paths.sessionDir);
   const order = normalizeSessionOrder(items, root);
-  const settings = await readDesktopSettings();
-  if (order.length) settings.sessionOrder = order;
-  else delete settings.sessionOrder;
-  await writeDesktopSettings(settings);
+  await updateDesktopSettings((settings) => {
+    if (order.length) settings.sessionOrder = order;
+    else delete settings.sessionOrder;
+  });
   send("sessions:changed", { order: true });
   return { order };
 }
@@ -3633,20 +3753,21 @@ async function toggleSessionPin(sessionPath) {
   const root = path.resolve(paths.sessionDir);
   const target = path.resolve(String(sessionPath || ""));
   if (!target.startsWith(`${root}${path.sep}`)) throw new Error("只能置顶会话目录内的会话");
-  const settings = await readDesktopSettings();
-  const pinned = new Set(
-    Array.isArray(settings.pinnedSessions)
-      ? settings.pinnedSessions
-          .filter((item) => typeof item === "string" && item.trim())
-          .map((item) => path.resolve(item))
-      : [],
-  );
-  if (pinned.has(target)) pinned.delete(target);
-  else pinned.add(target);
-  settings.pinnedSessions = [...pinned];
-  await writeDesktopSettings(settings);
+  const isPinned = await updateDesktopSettings((settings) => {
+    const pinned = new Set(
+      Array.isArray(settings.pinnedSessions)
+        ? settings.pinnedSessions
+            .filter((item) => typeof item === "string" && item.trim())
+            .map((item) => path.resolve(item))
+        : [],
+    );
+    if (pinned.has(target)) pinned.delete(target);
+    else pinned.add(target);
+    settings.pinnedSessions = [...pinned];
+    return pinned.has(target);
+  });
   send("sessions:changed", { pinned: target });
-  return { pinned: pinned.has(target) };
+  return { pinned: isPinned };
 }
 
 async function rememberLastSession(sessionPath) {
@@ -3655,10 +3776,10 @@ async function rememberLastSession(sessionPath) {
   const target = path.resolve(String(sessionPath || ""));
   if (!target.startsWith(`${root}${path.sep}`)) return;
   if (!target.endsWith(".jsonl") || !fs.existsSync(target)) return;
-  const settings = await readDesktopSettings();
-  if (settings.lastSessionPath === target) return;
-  settings.lastSessionPath = target;
-  await writeDesktopSettings(settings);
+  await updateDesktopSettings((settings) => {
+    if (settings.lastSessionPath === target) return SKIP_JSON_WRITE;
+    settings.lastSessionPath = target;
+  });
 }
 
 async function importSessionAtPath(sourcePath) {
@@ -3736,13 +3857,14 @@ async function setSessionArchived(sessionPath, archived) {
       throw new Error("当前会话不能归档，请先切换到其他会话");
     }
   }
-  const settings = await readDesktopSettings();
-  const archivedSessions = archiveSession(settings.archivedSessions, target, Boolean(archived), root);
-  if (archivedSessions.length) settings.archivedSessions = archivedSessions;
-  else delete settings.archivedSessions;
-  await writeDesktopSettings(settings);
+  const count = await updateDesktopSettings((settings) => {
+    const archivedSessions = archiveSession(settings.archivedSessions, target, Boolean(archived), root);
+    if (archivedSessions.length) settings.archivedSessions = archivedSessions;
+    else delete settings.archivedSessions;
+    return archivedSessions.length;
+  });
   send("sessions:changed", { archived: target, value: Boolean(archived) });
-  return { ok: true, archived: Boolean(archived), count: archivedSessions.length };
+  return { ok: true, archived: Boolean(archived), count };
 }
 
 async function deleteArchivedSessions() {
@@ -3808,6 +3930,8 @@ class AgentProcess {
     this.resolveReady = null;
     this.readyPromise = null;
     this.restarting = false;
+    this.starting = null;
+    this.restartQueue = Promise.resolve();
     this.sessionRememberTimer = null;
     this.runtimePermissionMode = null;
     this.capabilities = { commands: [], checkedAt: null };
@@ -3835,6 +3959,18 @@ class AgentProcess {
     if (this.child) {
       return { ok: true, pid: this.child.pid };
     }
+    // Concurrent callers share one spawn: the child handle is only assigned
+    // after several awaits, so without this guard two starts race, orphan the
+    // first core process, and both write the same RPC stream.
+    if (!this.starting) {
+      this.starting = this.spawnCore().finally(() => {
+        this.starting = null;
+      });
+    }
+    return this.starting;
+  }
+
+  async spawnCore() {
     assertRunner();
 
     this.setStatus("starting", "Starting PiSpider runtime");
@@ -3924,10 +4060,12 @@ class AgentProcess {
     // RPC mode emits an extension UI record as soon as the PiSpider extension
     // is loaded. Waiting for it avoids sending get_state before the runtime
     // has finished starting.
-    await Promise.race([
-      this.readyPromise,
-      new Promise((resolve) => setTimeout(resolve, 2000)),
-    ]);
+    // Wait for the runtime's readiness record (or its exit) instead of a fixed
+    // 2s cap that would report "running" while a cold start is still booting.
+    await this.readyPromise;
+    if (!this.child) {
+      return { ok: false, pid: child.pid, error: "Runtime exited during startup" };
+    }
     this.setStatus("running", "Runtime connected");
     await this.readCapabilities().catch(() => {});
     return { ok: true, pid: child.pid };
@@ -4054,11 +4192,7 @@ class AgentProcess {
     }
     await new Promise((resolve) => {
       const timer = setTimeout(() => {
-        try {
-          child.kill();
-        } catch {
-          // Ignore a process that already exited.
-        }
+        killProcessTree(child);
         resolve();
       }, 2500);
       child.once("exit", () => {
@@ -4069,6 +4203,16 @@ class AgentProcess {
   }
 
   async restart(notify = true) {
+    // Serialize restarts so two concurrent reloads cannot interleave stop/start.
+    const run = this.restartQueue.then(() => this.restartOnce(notify));
+    this.restartQueue = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+
+  async restartOnce(notify) {
     this.restarting = true;
     try {
       await this.stop();
@@ -4137,20 +4281,20 @@ async function loadSavedWindowState() {
 }
 
 async function saveWindowState() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed() || quitting) return;
   const revision = ++windowStateRevision;
   const maximized = mainWindow.isMaximized();
   const bounds = maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
-  const settings = await readDesktopSettings();
-  if (revision !== windowStateRevision) return;
-  settings.windowState = {
-    x: bounds.x,
-    y: bounds.y,
-    width: bounds.width,
-    height: bounds.height,
-    maximized,
-  };
-  await writeDesktopSettings(settings);
+  await updateDesktopSettings((settings) => {
+    if (revision !== windowStateRevision || quitting) return;
+    settings.windowState = {
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      maximized,
+    };
+  });
 }
 
 function scheduleWindowStateSave() {
@@ -4654,6 +4798,9 @@ ipcMain.handle("agent:export-html", async (_event, outputPath) => {
   } catch (error) {
     return { type: "response", command: "export_html", success: false, error: error.message };
   }
+  if (requestedPath && !isWithinRoots(requestedPath, await allowedFileRoots())) {
+    return { type: "response", command: "export_html", success: false, error: "导出路径必须位于工作区或用户目录内" };
+  }
   const data = requestedPath ? { outputPath: requestedPath } : {};
   if (requestedPath) await fsp.mkdir(path.dirname(requestedPath), { recursive: true });
   const response = await ensureAgent().call("export_html", data, 60_000);
@@ -4680,6 +4827,9 @@ ipcMain.handle("agent:export-jsonl", async (_event, requestedPath) => {
   let outputPath = typeof requestedPath === "string" ? requestedPath.trim() : "";
   if (outputPath) {
     outputPath = path.resolve(outputPath);
+    if (!isWithinRoots(outputPath, await allowedFileRoots())) {
+      return { type: "response", command: "export_jsonl", success: false, error: "导出路径必须位于工作区或用户目录内" };
+    }
   } else {
     const result = await dialog.showSaveDialog(mainWindow, {
       title: "导出会话 JSONL",
@@ -4942,9 +5092,9 @@ ipcMain.handle("theme:import", async (event) => {
       throw new Error(`主题 JSON 解析失败：${error.message}`);
     }
     const theme = normalizeCustomTheme(parsed);
-    const settings = await readDesktopSettings();
-    settings.customTheme = theme;
-    await writeDesktopSettings(settings);
+    await updateDesktopSettings((settings) => {
+      settings.customTheme = theme;
+    });
     customTheme = theme;
     if (theme.defaultMode) setThemeMode(theme.defaultMode);
     broadcastCustomTheme();
@@ -4955,9 +5105,9 @@ ipcMain.handle("theme:import", async (event) => {
 });
 ipcMain.handle("theme:reset", async () => {
   try {
-    const settings = await readDesktopSettings();
-    delete settings.customTheme;
-    await writeDesktopSettings(settings);
+    await updateDesktopSettings((settings) => {
+      delete settings.customTheme;
+    });
     customTheme = null;
     broadcastCustomTheme();
     return { ok: true, customTheme: null };
@@ -5158,14 +5308,44 @@ async function scanProjectFileContents(root, query, limit = 10) {
   return results;
 }
 
+const EXECUTABLE_EXTENSIONS = new Set([
+  ".exe", ".com", ".scr", ".bat", ".cmd", ".ps1", ".psm1", ".vbs", ".vbe",
+  ".js", ".jse", ".wsf", ".wsh", ".msi", ".msp", ".hta", ".cpl", ".dll",
+  ".lnk", ".pif", ".jar", ".app", ".action", ".command", ".workflow",
+]);
+
+function isExecutablePath(target) {
+  return EXECUTABLE_EXTENSIONS.has(path.extname(target).toLowerCase());
+}
+
+async function allowedFileRoots() {
+  const paths = await loadRuntimePaths();
+  return [
+    path.resolve(currentWorkspacePath()),
+    path.resolve(repoRoot),
+    path.resolve(paths.attachmentsDir),
+    path.resolve(app.getPath("home")),
+  ];
+}
+
+function isWithinRoots(target, roots) {
+  const resolved = path.resolve(target);
+  return roots.some((root) => {
+    const rel = path.relative(root, resolved);
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  });
+}
+
 ipcMain.handle("files:search", async (_event, query, cwd) => {
-  const requestedRoot = typeof cwd === "string" && path.isAbsolute(cwd) ? cwd : repoRoot;
-  let root = requestedRoot;
+  const workspace = path.resolve(currentWorkspacePath());
+  const requested = typeof cwd === "string" && path.isAbsolute(cwd) ? path.resolve(cwd) : workspace;
+  const rel = path.relative(workspace, requested);
+  let root = !rel || (!rel.startsWith("..") && !path.isAbsolute(rel)) ? requested : workspace;
   try {
     const stat = await fsp.stat(root);
-    if (!stat.isDirectory()) root = repoRoot;
+    if (!stat.isDirectory()) root = workspace;
   } catch {
-    root = repoRoot;
+    root = workspace;
   }
   const needle = String(query || "").trim();
   const [pathMatches, contentMatches] = await Promise.all([
@@ -5241,12 +5421,14 @@ ipcMain.handle("files:snapshot-attachments", async (_event, paths, sessionFile) 
   }
 });
 ipcMain.handle("files:read-images", async (_event, paths) => {
+  const roots = await allowedFileRoots();
   const list = Array.isArray(paths) ? paths.slice(0, 4) : [];
   const images = await Promise.all(
     list.map(async (filePath) => {
       if (typeof filePath !== "string") return null;
       const mimeType = imageMimeForPath(filePath);
       if (!mimeType) return null;
+      if (!isWithinRoots(filePath, roots)) return null;
       try {
         const data = await fsp.readFile(filePath);
         if (data.length > 20 * 1024 * 1024) return null;
@@ -5302,11 +5484,12 @@ ipcMain.handle("project:pick-file", async () => {
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
 ipcMain.handle("shell:open-path", async (_event, targetPath) => {
-  if (typeof targetPath === "string" && targetPath) {
-    const resolved = path.isAbsolute(targetPath) ? targetPath : path.resolve(currentWorkspacePath(), targetPath);
-    const error = await shell.openPath(resolved);
-    if (error) throw new Error(error);
-  }
+  if (typeof targetPath !== "string" || !targetPath) return;
+  const resolved = path.isAbsolute(targetPath) ? targetPath : path.resolve(currentWorkspacePath(), targetPath);
+  if (isExecutablePath(resolved)) throw new Error("不允许通过此处打开可执行文件");
+  if (!fs.existsSync(resolved)) throw new Error("目标路径不存在");
+  const error = await shell.openPath(resolved);
+  if (error) throw new Error(error);
 });
 
 app.setAppUserModelId("com.pispider.desktop");
@@ -5337,6 +5520,7 @@ app.whenReady().then(async () => {
     autoUpdater,
     readSettings: readDesktopSettings,
     writeSettings: writeDesktopSettings,
+    updateSettings: updateDesktopSettings,
     log: (level, message) => recordDiagnostic(level, "update", message),
   });
   updateManager.subscribe((state) => send("update:state", state));

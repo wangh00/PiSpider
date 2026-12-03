@@ -56,6 +56,7 @@ function createUpdateManager({
   autoUpdater,
   readSettings,
   writeSettings,
+  updateSettings,
   log = () => {},
   isPortable = () => Boolean(process.env.PORTABLE_EXECUTABLE_DIR || process.env.PORTABLE_EXECUTABLE_FILE),
   platform = process.platform,
@@ -311,9 +312,15 @@ function createUpdateManager({
     if (!state.enabled || !state.availableVersion) return snapshot();
     skippedVersion = state.availableVersion;
     try {
-      const settings = await readSettings();
-      settings.updateSkipVersion = skippedVersion;
-      await writeSettings(settings);
+      if (updateSettings) {
+        await updateSettings((settings) => {
+          settings.updateSkipVersion = skippedVersion;
+        });
+      } else {
+        const settings = await readSettings();
+        settings.updateSkipVersion = skippedVersion;
+        await writeSettings(settings);
+      }
     } catch (error) {
       log("warn", `cannot persist skipped update: ${errorMessage(error)}`);
     }

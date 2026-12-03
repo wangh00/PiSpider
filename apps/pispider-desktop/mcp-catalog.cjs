@@ -390,7 +390,9 @@ function npmInvocation(args, nodeExecutable, { bundledNpmCli = "" } = {}) {
     return { command: executable, args: [system.npmCli, ...args], env: electronNodeEnv(executable) };
   }
   if (process.platform === "win32") {
-    return { command: system.shim, args, shell: true, env: {} };
+    // Running npm.cmd would require a shell and expose install paths to command
+    // injection; without an npm-cli.js entry point, report npm unavailable.
+    return null;
   }
   return { command: system.shim, args, env: {} };
 }

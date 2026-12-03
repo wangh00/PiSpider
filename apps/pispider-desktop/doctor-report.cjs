@@ -14,6 +14,8 @@ const REDACTION_PATTERNS = [
   [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/gu, "gh*_***"],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/gu, "github_pat_***"],
   [/\bAIza[0-9A-Za-z_-]{20,}\b/gu, "AIza***"],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/gu, "eyJ***"],
+  [/((?:set-)?cookie\s*[:=]\s*)[^\r\n]+/giu, "$1***"],
 ];
 
 function redactDiagnosticText(value) {

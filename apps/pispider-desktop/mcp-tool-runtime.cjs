@@ -30,6 +30,24 @@ function resultText(result) {
 function createMcpToolRuntimeTracker(now = () => new Date().toISOString()) {
   const tools = new Map();
   const runningCalls = new Map();
+  const knownServers = new Set();
+
+  // Server names may themselves contain "__", so the non-greedy regex alone
+  // misattributes tools. Prefer the longest known server prefix from live status.
+  function ownerOf(toolName) {
+    const value = String(toolName ?? "");
+    if (!value.startsWith("mcp__")) return null;
+    const rest = value.slice(5);
+    let best = null;
+    for (const server of knownServers) {
+      const prefix = `${server}__`;
+      if (rest.startsWith(prefix)) {
+        const tool = rest.slice(prefix.length);
+        if (tool && (!best || server.length > best.server.length)) best = { server, tool };
+      }
+    }
+    return best || parseMcpToolName(value);
+  }
 
   function snapshotForServer(serverName) {
     const snapshot = {};
@@ -41,7 +59,7 @@ function createMcpToolRuntimeTracker(now = () => new Date().toISOString()) {
 
   function handleEvent(event) {
     if (!event || typeof event !== "object" || !TOOL_EVENT_TYPES.has(event.type)) return null;
-    const owner = parseMcpToolName(event.toolName);
+    const owner = ownerOf(event.toolName);
     if (!owner) return null;
 
     const fullName = String(event.toolName);
@@ -106,6 +124,9 @@ function createMcpToolRuntimeTracker(now = () => new Date().toISOString()) {
 
   function decorate(status) {
     if (!status || typeof status !== "object" || !Array.isArray(status.servers)) return status;
+    for (const server of status.servers) {
+      if (server && typeof server.name === "string" && server.name) knownServers.add(server.name);
+    }
     return {
       ...status,
       servers: status.servers.map((server) => ({
