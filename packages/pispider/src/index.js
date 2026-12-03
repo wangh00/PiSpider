@@ -8,7 +8,9 @@ import { ensureLayout, homeLayout } from "./home.js";
 import { composePrompt } from "./prompts.js";
 import { readRule } from "./rules.js";
 import { createTaskState, reconstructTaskState } from "./task-state.js";
+import { registerAskUserTool } from "./ask-user.js";
 import { registerTaskTool } from "./tool.js";
+import { registerToolGuard } from "./tool-guard.js";
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const POWERSHELL_ARGS = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"];
@@ -146,6 +148,7 @@ export default async function spiderBuddy(pi) {
     lastUserText: "",
     lastPromptChars: 0,
     lastRuleIssue: null,
+    guardApprovals: new Set(),
   };
 
   const refresh = async (ctx) => {
@@ -160,6 +163,7 @@ export default async function spiderBuddy(pi) {
       runtime.lastDomain = null;
       runtime.lastUserText = "";
       runtime.lastPromptChars = 0;
+      runtime.guardApprovals.clear();
       await refresh(ctx);
       enableWindowsAgentPowerShell(pi);
     } catch (error) {
@@ -233,6 +237,8 @@ export default async function spiderBuddy(pi) {
   });
 
   registerTaskTool(pi, runtime);
+  registerAskUserTool(pi);
+  registerToolGuard(pi, runtime);
 
   pi.registerCommand("ps", {
     description: "PiSpider: status, domains, rules, skills, prompt, rewind, and task state",

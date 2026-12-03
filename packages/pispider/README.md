@@ -100,6 +100,8 @@ packages/pispider/
     rewind.js                # fork 回退
     task-state.js            # 分支任务状态
     tool.js                  # ps_task
+    ask-user.js              # ask_user 交互选择
+    tool-guard.js            # 危险命令与受保护路径守卫
     commands.js              # /ps
   vendor/pi-computer-use/    # 可选内置 Computer Use 扩展与预编译 helper
   test/                      # node:test 测试
@@ -165,6 +167,37 @@ Pi 原始 System Prompt
 
 状态保存在 tool result 的 `details.pispiderTask` 中，按当前会话分支重建。
 
+## `ask_user`
+
+当对话出现两条以上可行方向，且选择会改变实现、范围或交付物时，模型调用 `ask_user` 停下来让用户选择。
+
+| 参数 | 作用 |
+| --- | --- |
+| `question` | 一个聚焦的问题 |
+| `options` | 2–6 个具体选项 |
+| `allowCustom` | 是否追加“其他（手动输入）”，默认 `true` |
+
+行为：
+
+- 通过 Pi 扩展 UI 的 `ctx.ui.select` 打开选择界面，工具会阻塞等待；
+- 用户选中后，选项作为 tool result 返回，模型在同一轮继续；
+- 用户取消时返回“没有指定方向”，不猜测；
+- 无可用 UI 时返回可见错误，提示改用正文提问；
+- 选择结果只写入当前会话分支，不会自动创建新分支。
+
+不修改 Pi core，也不依赖 TUI 专用的 `ctx.ui.custom`。
+
+## 危险操作守卫
+
+扩展监听 `tool_call`，在工具执行前拦截两类动作：
+
+- `bash` / `powershell` 的危险命令：递归删除、磁盘格式化、关机 / 重启、`git reset --hard`、`git clean -fdx`、强制推送、放宽系统权限、fork 炸弹；
+- `write` / `edit` 的受保护路径：`.env`、`.git`、`node_modules`、`.ssh`、`.aws`、`.npmrc`、私钥、`credentials`、`secrets`，以及工作区外路径。
+
+命中后通过 `ctx.ui.select` 询问“允许一次 / 本会话总是允许 / 阻止”。选择“本会话总是允许”后，同一规则或同一路径不再提示；会话开始或切换时清空缓存。无交互 UI 时默认阻止危险动作并返回原因，不做静默放行。
+
+可用 `PISPIDER_GUARD=0` 关闭守卫。守卫不改变桌面已有的“全部允许 / 只读 / 禁用工具”三档权限，只补充逐次确认和路径保护。
+
 ## 数据布局
 
 ```text
@@ -216,7 +249,7 @@ npm run pispider:test
 node --test scripts/pispider-launcher.test.mjs scripts/pispider-migrate.test.mjs
 ```
 
-当前扩展包覆盖 34 项测试：33 通过、0 失败、1 个符号链接用例因 Windows 当前权限跳过。启动器 10 项、配置迁移 4 项，合计 48 项测试：47 通过、1 跳过。
+当前扩展包覆盖 60 项测试：59 通过、0 失败、1 个符号链接用例因 Windows 当前权限跳过。启动器 10 项、配置迁移 4 项，合计 74 项测试：73 通过、1 跳过。
 
 ## 第一版未包含
 

@@ -84,8 +84,10 @@ test("extension registers commands, task tool, prompt section, and skill path", 
   await spiderBuddy(pi);
   assert.ok(commands.has("ps"));
   assert.ok(tools.has("ps_task"));
+  assert.ok(tools.has("ask_user"));
   assert.ok(handlers.has("before_agent_start"));
   assert.ok(handlers.has("resources_discover"));
+  assert.ok(handlers.has("tool_call"));
 
   const discovered = await handlers.get("resources_discover")({ reason: "startup", cwd: home });
   assert.deepEqual(discovered.skillPaths, [path.join(home, "skills")]);
@@ -98,6 +100,7 @@ test("extension registers commands, task tool, prompt section, and skill path", 
   await handlers.get("before_agent_start")(event, ctx);
   assert.match(event.systemPromptOptions.sections.pispider, /JavaScript Reverse-Engineering Domain/);
   assert.ok(event.systemPromptOptions.promptGuidelines.some((line) => line.includes("authorized")));
+  assert.ok(tools.get("ask_user").promptGuidelines.some((line) => line.includes("materially change")));
   assert.ok(event.systemPromptOptions.promptGuidelines.some((line) => line.includes("do not create hidden prompts")));
 });
 
