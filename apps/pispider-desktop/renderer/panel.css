@@ -43,11 +43,11 @@ a:focus-visible {
 @keyframes panel-enter {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.985);
+    transform: translate3d(0, 12px, 0) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -105,7 +105,9 @@ a:focus-visible {
   font-size: 16px;
   font-family: var(--font-sans);
   cursor: pointer;
-  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
+  transition:
+    background-color var(--motion-fast) var(--ease-soft),
+    color var(--motion-fast) var(--ease-soft);
 }
 
 .window-control:hover {
@@ -172,7 +174,11 @@ a:focus-visible {
   font: inherit;
   font-size: 12.5px;
   cursor: pointer;
-  transition: border-color var(--motion-fast) ease, background var(--motion-fast) ease, color var(--motion-fast) ease, transform var(--motion-fast) ease;
+  transition:
+    border-color var(--motion-fast) var(--ease-soft),
+    background-color var(--motion-fast) var(--ease-soft),
+    color var(--motion-fast) var(--ease-soft),
+    transform var(--motion-fast) var(--ease-standard);
 }
 
 .panel-action:hover {
@@ -215,11 +221,11 @@ a:focus-visible {
 @keyframes panel-content-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translate3d(0, 5px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -250,23 +256,25 @@ a:focus-visible {
   border: 1px solid var(--hairline);
   border-radius: 12px;
   background: var(--panel);
-  animation: panel-row-in var(--motion-base) var(--ease-soft) both;
-  transition: border-color var(--motion-fast) ease, transform var(--motion-fast) ease;
+  animation: panel-row-in var(--motion-base) var(--ease-standard) both;
+  transition:
+    border-color var(--motion-fast) var(--ease-soft),
+    transform var(--motion-fast) var(--ease-standard);
 }
 
 .resource-row:hover {
   border-color: var(--border);
-  transform: translateY(-1px);
+  transform: translate3d(0, -1px, 0);
 }
 
 @keyframes panel-row-in {
   from {
     opacity: 0;
-    transform: translateY(3px);
+    transform: translate3d(0, 4px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -1173,8 +1181,10 @@ a:focus-visible {
   font-size: 12px;
   opacity: 0;
   pointer-events: none;
-  transform: translateY(5px);
-  transition: opacity var(--motion-fast) ease, transform var(--motion-fast) ease;
+  transform: translate3d(0, 6px, 0) scale(0.99);
+  transition:
+    opacity var(--motion-base) var(--ease-standard),
+    transform var(--motion-base) var(--ease-standard);
 }
 
 .panel-dialog {
@@ -1396,7 +1406,7 @@ a:focus-visible {
 
 .panel-message.visible {
   opacity: 1;
-  transform: translateY(0);
+  transform: translate3d(0, 0, 0) scale(1);
 }
 
 .panel-message.error {
@@ -1954,6 +1964,30 @@ a:focus-visible {
   border-radius: 2px;
   background: var(--accent);
   content: "";
+}
+
+.settings-section-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  margin: -4px 0 12px;
+  color: var(--text);
+}
+
+.settings-section-sub > span:first-child {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.settings-path {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .settings-duo {
@@ -2781,4 +2815,60 @@ a:focus-visible {
 .settings-page .panel-hero-chips {
   margin-top: 8px;
   gap: 6px;
+}
+
+.density-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.density-option {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel-soft);
+  color: var(--text-soft);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--motion-fast) var(--ease-soft), background-color var(--motion-fast) var(--ease-soft);
+}
+
+.density-option:hover {
+  background: var(--panel);
+  border-color: var(--border);
+}
+
+.density-option.active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+
+.density-option-title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.density-option-detail {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+
+:root[data-density="compact"] .settings-card {
+  padding: 13px 15px 11px;
+}
+
+:root[data-density="compact"] .setting-row {
+  padding: 9px 14px;
+}
+
+:root[data-density="compact"] .settings-page .settings-section-head {
+  margin-bottom: 9px;
 }

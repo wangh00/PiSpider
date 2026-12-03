@@ -2,7 +2,7 @@
  * Preload bridge. Keep the renderer free of Node and Electron primitives.
  */
 
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("pispider", {
   getInfo: () => ipcRenderer.invoke("app:info"),
@@ -18,6 +18,8 @@ contextBridge.exposeInMainWorld("pispider", {
   setSessionOrder: (items) => ipcRenderer.invoke("sessions:set-order", items),
   searchSessions: (query, sort) => ipcRenderer.invoke("sessions:search", query, sort),
   deleteSession: (sessionPath) => ipcRenderer.invoke("sessions:delete", sessionPath),
+  archiveSession: (sessionPath, archived) => ipcRenderer.invoke("sessions:archive", sessionPath, archived),
+  deleteArchivedSessions: () => ipcRenderer.invoke("sessions:delete-archived"),
   toggleSessionPin: (sessionPath) => ipcRenderer.invoke("sessions:pin", sessionPath),
   importSession: () => ipcRenderer.invoke("sessions:import"),
   importSessionPath: (sourcePath) => ipcRenderer.invoke("sessions:import-path", sourcePath),
@@ -33,6 +35,7 @@ contextBridge.exposeInMainWorld("pispider", {
   importSkill: (sourcePath) => ipcRenderer.invoke("resources:import-skill", sourcePath),
   deleteSkill: (id) => ipcRenderer.invoke("resources:delete-skill", id),
   listMcp: (scope) => ipcRenderer.invoke("resources:mcp", scope),
+  getMcpLiveStatus: () => ipcRenderer.invoke("resources:mcp-live-status"),
   startMcpCatalog: (id, scope, inputs) => ipcRenderer.invoke("resources:mcp-start", id, scope, inputs),
   saveMcp: (input, scope) => ipcRenderer.invoke("resources:mcp-save", input, scope),
   deleteMcp: (name, scope) => ipcRenderer.invoke("resources:mcp-delete", name, scope),
@@ -56,8 +59,20 @@ contextBridge.exposeInMainWorld("pispider", {
   updatePackage: (input) => ipcRenderer.invoke("resources:update-package", input),
   getWorkspaceConfig: () => ipcRenderer.invoke("config:get-workspace"),
   setDomain: (domain) => ipcRenderer.invoke("config:set-domain", domain),
-  getProjectTrust: () => ipcRenderer.invoke("config:get-project-trust"),
-  setProjectTrust: (mode) => ipcRenderer.invoke("config:set-project-trust", mode),
+  getProjectTrust: (workspacePath) => ipcRenderer.invoke("config:get-project-trust", workspacePath),
+  setProjectTrust: (mode, workspacePath) =>
+    ipcRenderer.invoke("config:set-project-trust", mode, workspacePath),
+  listProjects: () => ipcRenderer.invoke("projects:list"),
+  addProject: (workspacePath, label) => ipcRenderer.invoke("projects:add", workspacePath, label),
+  renameProject: (workspacePath, label) => ipcRenderer.invoke("projects:rename", workspacePath, label),
+  removeProject: (workspacePath) => ipcRenderer.invoke("projects:remove", workspacePath),
+  rebindProject: (workspacePath, nextWorkspacePath) =>
+    ipcRenderer.invoke("projects:rebind", workspacePath, nextWorkspacePath),
+  reorderProjects: (pathsInOrder) => ipcRenderer.invoke("projects:reorder", pathsInOrder),
+  pinProject: (workspacePath, pinned) => ipcRenderer.invoke("projects:pin", workspacePath, pinned),
+  archiveProject: (workspacePath, archived) =>
+    ipcRenderer.invoke("projects:archive", workspacePath, archived),
+  restoreProjects: (pathsInOrder) => ipcRenderer.invoke("projects:restore", pathsInOrder),
   readProjectFile: (targetPath) => ipcRenderer.invoke("project:read", targetPath),
   getProjectChanges: () => ipcRenderer.invoke("project:changes"),
   pickCodeFile: () => ipcRenderer.invoke("project:pick-file"),
@@ -68,13 +83,13 @@ contextBridge.exposeInMainWorld("pispider", {
   getState: () => ipcRenderer.invoke("agent:get-state"),
   getMessages: () => ipcRenderer.invoke("agent:get-messages"),
   getLastAssistantText: () => ipcRenderer.invoke("agent:last-assistant-text"),
-  newSession: () => ipcRenderer.invoke("agent:new-session"),
+  newSession: (workspacePath = "") => ipcRenderer.invoke("agent:new-session", workspacePath),
   switchSession: (sessionPath) => ipcRenderer.invoke("agent:switch-session", sessionPath),
   setSessionName: (name) => ipcRenderer.invoke("agent:set-session-name", name),
   forkMessages: () => ipcRenderer.invoke("agent:fork-messages"),
   rewindSession: (mode) => ipcRenderer.invoke("agent:rewind", mode),
   forkSession: (entryId) => ipcRenderer.invoke("agent:fork", entryId),
-  navigateSessionTree: (entryId) => ipcRenderer.invoke("agent:navigate-tree", entryId),
+  navigateSessionTree: (entryId, options) => ipcRenderer.invoke("agent:navigate-tree", entryId, options),
   cloneSession: () => ipcRenderer.invoke("agent:clone"),
   getSessionTree: () => ipcRenderer.invoke("agent:session-tree"),
   exportSessionHtml: (outputPath) => ipcRenderer.invoke("agent:export-html", outputPath),
@@ -118,10 +133,29 @@ contextBridge.exposeInMainWorld("pispider", {
   getChangelog: () => ipcRenderer.invoke("app:get-changelog"),
   getZoom: () => ipcRenderer.invoke("app:get-zoom"),
   setZoom: (factor) => ipcRenderer.invoke("app:set-zoom", factor),
+  getDensity: () => ipcRenderer.invoke("app:get-density"),
+  setDensity: (density) => ipcRenderer.invoke("app:set-density", density),
+  onDensityChanged: (callback) => {
+    const listener = (_event, density) => callback(density);
+    ipcRenderer.on("ui:density-changed", listener);
+    return () => ipcRenderer.removeListener("ui:density-changed", listener);
+  },
   pickFiles: () => ipcRenderer.invoke("dialog:pick-files"),
+  getPathForFile: (file) => {
+    try {
+      return webUtils?.getPathForFile(file) || "";
+    } catch {
+      return "";
+    }
+  },
+  inspectFilePaths: (paths) => ipcRenderer.invoke("files:attachment-info", paths),
+  snapshotFileAttachments: (paths, sessionFile) =>
+    ipcRenderer.invoke("files:snapshot-attachments", paths, sessionFile),
   searchFiles: (query, cwd) => ipcRenderer.invoke("files:search", query, cwd),
   readImageFiles: (paths) => ipcRenderer.invoke("files:read-images", paths),
   pickDirectory: () => ipcRenderer.invoke("dialog:pick-directory"),
+  pickWorkspace: () => ipcRenderer.invoke("dialog:pick-workspace"),
+  pickProjectDirectory: () => ipcRenderer.invoke("dialog:pick-project-directory"),
   openPanel: (kind) => ipcRenderer.invoke("panel:open", kind),
   closePanel: () => ipcRenderer.invoke("panel:close"),
   onPanelChanged: (callback) => {
@@ -197,6 +231,16 @@ contextBridge.exposeInMainWorld("pispider", {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("sessions:changed", listener);
     return () => ipcRenderer.removeListener("sessions:changed", listener);
+  },
+  onProjectsChanged: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("projects:changed", listener);
+    return () => ipcRenderer.removeListener("projects:changed", listener);
+  },
+  onWorkspaceChanged: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("workspace:changed", listener);
+    return () => ipcRenderer.removeListener("workspace:changed", listener);
   },
   onMcpCommandState: (callback) => {
     const listener = (_event, payload) => callback(payload);

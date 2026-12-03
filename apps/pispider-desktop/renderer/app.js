@@ -7,6 +7,13 @@
 
 const $ = (id) => document.getElementById(id);
 const Slash = globalThis.PiSpiderSlash || null;
+const Attachments = globalThis.PiSpiderAttachments || null;
+const MessageVisibility = globalThis.PiSpiderMessageVisibility || null;
+const Workspace = globalThis.PiSpiderWorkspace || null;
+const isDisplayableMessage =
+  MessageVisibility?.isDisplayableMessage ||
+  ((message) => Boolean(message?.role) && !(message.role === "custom" && message.display === false));
+const filterDisplayableMessages = (messages) => messages.filter(isDisplayableMessage);
 const MESSAGE_RENDER_WINDOW = 120;
 const MESSAGE_RENDER_OVERSCAN = 28;
 const MESSAGE_RENDER_MAX = 200;
@@ -35,7 +42,17 @@ const COMMAND_HISTORY_KEY = "pispider-command-history";
 const state = {
   info: null,
   sessions: [],
+  projects: [],
+  hiddenProjects: [],
+  pinnedProjects: [],
+  archivedProjects: [],
+  archiveExpanded: false,
+  projectMenuKey: "",
+  projectFilter: "",
+  projectFilterOpen: false,
   session: null,
+  workspacePath: "",
+  collapsedProjects: new Set(),
   messages: [],
   messageWindowStart: -1,
   messageWindowEnd: -1,
@@ -55,6 +72,8 @@ const state = {
   rules: [],
   skills: [],
   mcpServers: [],
+  mcpCatalogErrors: [],
+  mcpLiveStatus: null,
   extensions: [],
   availableModels: [],
   modelFilter: "",
@@ -73,7 +92,9 @@ const state = {
   starting: false,
   connected: false,
   runtimeState: "starting",
+  statusDetail: "",
   theme: localStorage.getItem("pispider-theme") || "light",
+  uiDensity: "comfortable",
   customTheme: null,
   search: "",
   sessionSearchResults: [],
@@ -126,6 +147,7 @@ let commandSuggestionRequest = 0;
 let commandsPromise = null;
 
 let renderFrame = 0;
+let threadRenderFrame = 0;
 let scrollPersistTimer = 0;
 let messageHeightPersistTimer = 0;
 let messageLayoutResizeTimer = 0;
@@ -134,6 +156,7 @@ let toastTimer = 0;
 let statusBannerAction = null;
 let sessionSearchTimer = 0;
 let sessionSearchRequest = 0;
+let mcpLiveStatusRequest = 0;
 let statusBannerTone = "";
 let focusBeforeExtensionDialog = null;
 let shortcutsReturnFocus = null;
@@ -163,6 +186,17 @@ function scheduleRender() {
   renderFrame = scheduleDomUpdate(() => {
     renderFrame = 0;
     renderAll();
+  });
+}
+
+/** Streaming deltas only touch the thread surface; session and context views stay put. */
+function scheduleThreadRender() {
+  if (threadRenderFrame) return;
+  threadRenderFrame = scheduleDomUpdate(() => {
+    threadRenderFrame = 0;
+    renderHeader();
+    renderMessages();
+    renderQueue();
   });
 }
 
@@ -757,9 +791,9 @@ function modelLabel() {
 }
 
 const PERMISSION_OPTIONS = [
-  { id: "full", label: "全部允许", description: "当前项目：允许读取、修改文件、执行命令和使用 MCP 工具" },
-  { id: "readonly", label: "只读", description: "当前项目：只允许 read、grep、find、ls；排除 MCP 和写入工具" },
-  { id: "none", label: "禁用工具", description: "当前项目：关闭所有工具，只保留对话" },
+  { id: "full", label: "全部允许", description: "当前会话：允许读取、修改文件、执行命令和使用 MCP 工具" },
+  { id: "readonly", label: "只读", description: "当前会话：只允许 read、grep、find、ls；排除 MCP 和写入工具" },
+  { id: "none", label: "禁用工具", description: "当前会话：关闭所有工具，只保留对话" },
 ];
 
 const THINKING_LABELS = {
@@ -785,6 +819,115 @@ function permissionLabel() {
   return PERMISSION_OPTIONS.find((option) => option.id === state.permissionMode)?.label || "全部允许";
 }
 
+function defaultWorkspaceDir() {
+  return String(state.info?.defaultWorkspaceDir || "");
+}
+
+function workspaceLabel(cwd) {
+  if (Workspace) return Workspace.workspaceLabel(cwd, defaultWorkspaceDir());
+  const value = String(cwd || "").trim();
+  if (!value) return "默认空间";
+  return value.replace(/\\/g, "/").split("/").filter(Boolean).pop() || "工作区";
+}
+
+function workspaceSelection(cwd) {
+  if (Workspace) return Workspace.workspaceSelection(cwd, defaultWorkspaceDir());
+  const value = String(cwd || "").trim();
+  return value && !value.toLowerCase().endsWith("/.pispider/workspace") ? value : "";
+}
+
+function workspaceGroupKey(cwd) {
+  if (Workspace) return Workspace.workspaceGroupKey(cwd, defaultWorkspaceDir());
+  const value = String(cwd || "").trim();
+  return value ? value.replace(/\\/g, "/").toLowerCase() : "__default";
+}
+
+function projectEntryKeys(project) {
+  return [project?.path, ...(Array.isArray(project?.aliases) ? project.aliases : [])]
+    .map((entryPath) => workspaceGroupKey(entryPath))
+    .filter((key) => key && key !== "__default");
+}
+
+function projectRegistryEntry(cwd) {
+  const key = workspaceGroupKey(cwd);
+  if (!key || key === "__default") return null;
+  return state.projects.find((project) => projectEntryKeys(project).includes(key)) || null;
+}
+
+function projectDisplayLabel(cwd) {
+  return projectRegistryEntry(cwd)?.label || workspaceLabel(cwd);
+}
+
+function projectAliasOwnerKey(cwd) {
+  const entry = projectRegistryEntry(cwd);
+  if (!entry) return "";
+  const key = workspaceGroupKey(cwd);
+  const ownerKey = workspaceGroupKey(entry.path);
+  return ownerKey && ownerKey !== key ? ownerKey : "";
+}
+
+function currentProjectGroupKey() {
+  const cwd = state.workspacePath || state.session?.cwd || "";
+  return projectAliasOwnerKey(cwd) || workspaceGroupKey(cwd);
+}
+
+function hiddenProjectKeys() {
+  const keys = new Set();
+  for (const project of state.hiddenProjects) {
+    for (const key of projectEntryKeys(project)) keys.add(key);
+  }
+  return keys;
+}
+
+function archivedProjectKeys() {
+  const keys = new Set();
+  for (const project of state.projects) {
+    const ownerKey = workspaceGroupKey(project.path);
+    if (!ownerKey || ownerKey === "__default") continue;
+    if (!state.archivedProjects.some((entry) => workspaceGroupKey(entry) === ownerKey)) continue;
+    for (const key of projectEntryKeys(project)) keys.add(key);
+  }
+  return keys;
+}
+
+function isArchivedPath(targetPath) {
+  const key = workspaceGroupKey(targetPath);
+  if (!key || key === "__default") return false;
+  const ownerKey = projectAliasOwnerKey(targetPath) || key;
+  return state.archivedProjects.some((entry) => workspaceGroupKey(entry) === ownerKey);
+}
+
+function knownWorkspaces() {
+  const groups = new Map();
+  const hidden = hiddenProjectKeys();
+  const archived = archivedProjectKeys();
+  for (const project of state.projects) {
+    const selection = workspaceSelection(project.path);
+    if (!selection) continue;
+    const key = workspaceGroupKey(selection);
+    if (hidden.has(key) || archived.has(key) || groups.has(key)) continue;
+    groups.set(key, { path: selection, label: project.label, missing: Boolean(project.missing) });
+  }
+  for (const session of state.sessions) {
+    if (session.archived) continue;
+    const selection = workspaceSelection(session.cwd);
+    if (!selection) continue;
+    if (projectRegistryEntry(selection)) continue;
+    const key = workspaceGroupKey(selection);
+    if (hidden.has(key) || archived.has(key) || groups.has(key)) continue;
+    groups.set(key, { path: selection, label: projectDisplayLabel(selection), missing: false });
+  }
+  const current = workspaceSelection(state.workspacePath);
+  if (current && !hidden.has(workspaceGroupKey(current)) && !groups.has(workspaceGroupKey(current))) {
+    groups.set(workspaceGroupKey(current), {
+      path: current,
+      label: projectDisplayLabel(current),
+      missing: Boolean(projectRegistryEntry(current)?.missing),
+    });
+  }
+  return [...groups.values()].slice(0, 8);
+}
+
 function thinkingLabel() {
   return THINKING_LABELS[state.session?.thinkingLevel] || "";
 }
@@ -792,6 +935,16 @@ function thinkingLabel() {
 function hideComposerPopovers() {
   $("modelPopover").hidden = true;
   $("permissionPopover").hidden = true;
+  closeStatusPopover();
+  const workspacePopover = $("workspacePopover");
+  if (workspacePopover) workspacePopover.hidden = true;
+  $("cwdPill")?.setAttribute("aria-expanded", "false");
+  const sidebarWorkspacePopover = $("sidebarWorkspacePopover");
+  if (sidebarWorkspacePopover) sidebarWorkspacePopover.hidden = true;
+  $("sidebarWorkspaceButton")?.setAttribute("aria-expanded", "false");
+  const resourcesPopover = $("resourcesPopover");
+  if (resourcesPopover) resourcesPopover.hidden = true;
+  $("resourcesButton")?.setAttribute("aria-expanded", "false");
   const statsPopover = $("threadStatsPopover");
   if (statsPopover) statsPopover.hidden = true;
   $("threadStatsButton")?.setAttribute("aria-expanded", "false");
@@ -976,10 +1129,88 @@ function renderPermissionPopover() {
     (option) =>
       `<button class="popover-item${state.permissionMode === option.id ? " selected" : ""}" type="button" data-permission="${
         option.id
-      }"><span class="popover-item-main"><span class="popover-item-title">${escapeHtml(option.label)}</span><span class="popover-item-meta">${escapeHtml(
+      }"><span class="popover-item-main"><span class="popover-item-title">${escapeHtml(
+        option.label,
+      )}</span><span class="popover-item-meta">${escapeHtml(
         option.description,
       )}</span></span>${state.permissionMode === option.id ? '<span class="popover-check">✓</span>' : ""}</button>`,
   ).join("")}</div>`;
+}
+
+function isCurrentWorkspace(targetPath) {
+  const current = workspaceSelection(state.workspacePath);
+  if (!targetPath) return !current;
+  if (!current) return false;
+  return Workspace ? Workspace.sameWorkspace(current, targetPath) : current === targetPath;
+}
+
+function workspaceMenuHtml() {
+  const current = workspaceSelection(state.workspacePath);
+  const recent = knownWorkspaces()
+    .filter((item) => !isCurrentWorkspace(item.path))
+    .map(
+      (item) => `<button class="popover-item" type="button" data-workspace-path="${escapeHtml(
+        item.path,
+      )}"${item.missing ? ' disabled title="目录不存在"' : ""}>
+        <span class="popover-item-main"><span class="popover-item-title">${escapeHtml(item.label)}</span><span class="popover-item-meta">${escapeHtml(
+          item.missing ? "目录不存在" : item.path,
+        )}</span></span>
+      </button>`,
+    )
+    .join("");
+  const hiddenCount = state.hiddenProjects.length;
+  const hiddenItems = state.hiddenProjects
+    .map(
+      (project) => `<button class="popover-item" type="button" data-workspace-restore-project="${escapeHtml(
+        project.path,
+      )}" title="恢复 ${escapeHtml(project.label)}">
+        <span class="popover-item-main"><span class="popover-item-title">${escapeHtml(project.label)}</span><span class="popover-item-meta">已从项目树移除</span></span>
+        <span class="popover-check">恢复</span>
+      </button>`,
+    )
+    .join("");
+  const restoreAll =
+    hiddenCount > 1
+      ? `<button class="popover-item" type="button" data-workspace-restore-projects>
+        <span class="popover-item-main"><span class="popover-item-title">恢复全部已移除项目</span><span class="popover-item-meta">只恢复项目树条目，不改变文件夹和会话</span></span>
+      </button>`
+      : "";
+  return `<div class="popover-heading">工作区</div>
+    <button class="popover-item${current ? "" : " selected"}" type="button" data-workspace-default>
+      <span class="popover-item-main"><span class="popover-item-title">默认空间</span><span class="popover-item-meta">不绑定文件夹，在 PiSpider 自己的目录里工作</span></span>
+      ${current ? "" : '<span class="popover-check">✓</span>'}
+    </button>
+    ${recent}
+    ${
+      hiddenItems
+        ? `<div class="popover-heading">已移除项目（${hiddenCount}）</div>${hiddenItems}${restoreAll}`
+        : ""
+    }
+    <button class="popover-item" type="button" data-workspace-pick>
+      <span class="popover-item-main"><span class="popover-item-title">选择文件夹…</span><span class="popover-item-meta">在新目录里立即开始一个任务</span></span>
+    </button>
+    <div class="popover-note">选择文件夹后会新建任务；当前会话保留在历史里。新建任务在所选目录中运行。</div>`;
+}
+
+function renderWorkspacePopover() {
+  const popover = $("workspacePopover");
+  if (popover) popover.innerHTML = workspaceMenuHtml();
+}
+
+function renderSidebarWorkspacePopover() {
+  const popover = $("sidebarWorkspacePopover");
+  if (popover) popover.innerHTML = workspaceMenuHtml();
+}
+
+function renderWorkspaceSummary() {
+  const workspace = state.workspacePath || state.session?.cwd || "";
+  const selected = workspaceSelection(workspace);
+  const name = $("sidebarWorkspaceName");
+  const button = $("sidebarWorkspaceButton");
+  if (name) name.textContent = projectDisplayLabel(workspace);
+  if (button) {
+    button.title = selected ? `工作区：${selected}（点击切换）` : "默认空间：不绑定文件夹（点击切换工作区）";
+  }
 }
 
 async function changeComposerModel(provider, modelId) {
@@ -1121,14 +1352,19 @@ async function saveModelThinkingDefault() {
 }
 
 async function changePermission(mode) {
-  if (!PERMISSION_OPTIONS.some((option) => option.id === mode) || mode === state.permissionMode) {
+  const option = PERMISSION_OPTIONS.find((item) => item.id === mode);
+  if (!option) {
     hideComposerPopovers();
-    return;
+    return false;
+  }
+  if (mode === state.permissionMode) {
+    hideComposerPopovers();
+    return true;
   }
   if (state.streaming) {
     hideComposerPopovers();
     showToast("请先停止当前任务再切换权限", "warning");
-    return;
+    return false;
   }
   try {
     const response = await window.pispider.setPermission(mode);
@@ -1139,8 +1375,10 @@ async function changePermission(mode) {
     showToast(`${scopeLabel}已切换为${permissionLabel()}，Agent 已重启`);
     await refreshAgentOptions();
     await refreshFromAgent();
+    return true;
   } catch (error) {
     showToast(error.message, "error");
+    return false;
   }
 }
 
@@ -1177,6 +1415,7 @@ async function refreshAgentOptions() {
 function setStatus(stateName, detail) {
   const pill = $("runtimePill");
   state.runtimeState = stateName;
+  state.statusDetail = detail ? String(detail) : "";
   pill.classList.toggle("ready", stateName === "ready" || stateName === "running");
   pill.classList.toggle("error", stateName === "error" || stateName === "stopped");
   const label =
@@ -1189,6 +1428,170 @@ function setStatus(stateName, detail) {
           : "错误";
   pill.innerHTML = `<i></i> ${label}`;
   if (detail && stateName === "error") showToast(detail, "error");
+  refreshStatusPopoverIfOpen();
+}
+
+function closeStatusPopover() {
+  const popover = $("statusPopover");
+  if (!popover) return;
+  popover.hidden = true;
+  $("runtimePill")?.setAttribute("aria-expanded", "false");
+}
+
+function refreshStatusPopoverIfOpen() {
+  if ($("statusPopover") && !$("statusPopover").hidden) renderStatusPopover();
+}
+
+async function refreshStatusMcpLiveStatus() {
+  const request = ++mcpLiveStatusRequest;
+  try {
+    const status = await window.pispider.getMcpLiveStatus();
+    if (request !== mcpLiveStatusRequest) return;
+    state.mcpLiveStatus = status && typeof status === "object" ? status : null;
+  } catch {
+    if (request !== mcpLiveStatusRequest) return;
+    state.mcpLiveStatus = null;
+  }
+  refreshStatusPopoverIfOpen();
+}
+
+function statusRuntimeLabel() {
+  const labels = {
+    ready: "Agent 就绪",
+    running: "Agent 运行中",
+    starting: "Agent 连接中",
+    stopped: "Agent 已停止",
+    error: "Agent 异常",
+  };
+  return labels[state.runtimeState] || "Agent 状态未知";
+}
+
+function statusUpdateLabel() {
+  const update = state.update;
+  if (!update) return "未检查";
+  if (update.enabled === false) return "未启用";
+  if (update.status === "available") return `新版本 v${update.availableVersion || ""}`.trim();
+  if (update.status === "downloading") {
+    const percent = Math.max(0, Math.min(100, Number(update.progress?.percent) || 0));
+    return `下载中 ${percent.toFixed(0)}%`;
+  }
+  if (update.status === "downloaded") return "已下载，重启后安装";
+  if (update.status === "installing") return "正在安装";
+  if (update.status === "error") return "检查或下载失败";
+  if (update.status === "not-available" || update.status === "up-to-date") return "已是最新版本";
+  if (update.status === "checking") return "正在检查";
+  return "未检查";
+}
+
+function statusQueueDetail() {
+  const steering = state.queueSteering.length;
+  const followUp = state.queueFollowUp.length;
+  if (!steering && !followUp) return "无排队消息";
+  const parts = [];
+  if (steering) parts.push(`插话 ${steering}`);
+  if (followUp) parts.push(`后续 ${followUp}`);
+  return parts.join(" · ");
+}
+
+function mcpPendingStateLabel(value) {
+  const labels = {
+    "needs-auth": "需要登录",
+    "login-required": "需要登录",
+    "not-loaded": "需重载",
+    starting: "启动中",
+    connecting: "连接中",
+    disconnected: "已断开",
+    failed: "连接失败",
+    error: "连接失败",
+    closed: "已关闭",
+    unknown: "未检查",
+    disabled: "已停用",
+  };
+  return labels[value] || value || "未连接";
+}
+
+function statusMcpPendingText() {
+  const live = state.mcpLiveStatus;
+  if (live && Array.isArray(live.servers)) {
+    const pending = live.servers.filter(
+      (server) => server.enabled !== false && server.state !== "connected",
+    );
+    const parts = [];
+    if (pending.length) {
+      const shown = pending.slice(0, 3).map((server) => `${server.name || "MCP"}（${mcpPendingStateLabel(server.state)}）`);
+      parts.push(`${shown.join("、")}${pending.length > shown.length ? ` 等 ${pending.length} 个` : ""}`);
+    }
+    if (Array.isArray(live.errors) && live.errors.length) {
+      parts.push(`${live.errors.length} 个连接错误`);
+    }
+    if (parts.length) return parts.join(" · ");
+  }
+  const missingPackages = state.mcpServers.filter(
+    (server) => server.enabled !== false && (server.installError || (server.source === "catalog" && server.installed === false)),
+  );
+  if (missingPackages.length) {
+    const shown = missingPackages.slice(0, 3).map((server) => server.name);
+    return `${shown.join("、")}${missingPackages.length > shown.length ? ` 等 ${missingPackages.length} 个` : ""} 安装异常`;
+  }
+  if (state.mcpCatalogErrors.length) return `${state.mcpCatalogErrors.length} 个预置目录错误`;
+  return "";
+}
+
+function statusPopoverHtml() {
+  const workspace = state.workspacePath || state.session?.cwd || "";
+  const workspaceName = projectDisplayLabel(workspace);
+  const sessionName = state.session?.name || "新任务";
+  const queueCount = state.queueCount;
+  const queueText = queueCount ? `${queueCount} 条` : "空闲";
+  const mcpServers = state.mcpServers.filter((server) => server.enabled !== false && server.configured !== false);
+  const mcpText = state.mcpServers.length ? `${mcpServers.length} / ${state.mcpServers.length} 已启用` : "未配置";
+  const mcpPending = statusMcpPendingText();
+  const updateText = statusUpdateLabel();
+  const updateError = updateText === "检查或下载失败";
+  const runtimeError = state.runtimeState === "error" || state.runtimeState === "stopped";
+  const version = state.info?.version ? `v${state.info.version}` : "";
+  const row = (label, value, kind = "") =>
+    `<div class="status-popover-row"><span class="status-popover-label">${label}</span><span class="status-popover-value${
+      kind ? ` ${kind}` : ""
+    }" title="${escapeHtml(value)}">${escapeHtml(value)}</span></div>`;
+  return `<div class="status-popover-head"><span class="status-popover-title">运行状态</span><span class="status-popover-meta">${escapeHtml(
+    [version, state.info?.packaged ? "打包版" : "源码"].filter(Boolean).join(" · "),
+  )}</span></div>
+    ${row("Agent", statusRuntimeLabel(), runtimeError ? "error" : "strong")}
+    ${row("工作区", workspace ? `${workspaceName} · ${workspace}` : workspaceName)}
+    ${row("当前会话", sessionName)}
+    ${row("排队", `${queueText} · ${statusQueueDetail()}`)}
+    ${row("MCP", mcpText)}
+    ${mcpPending ? row("MCP 待处理", mcpPending, "warn") : ""}
+    ${row("更新", updateText, updateError ? "error" : "")}
+    ${state.statusDetail ? `<div class="status-popover-note">${escapeHtml(state.statusDetail)}</div>` : ""}
+    <div class="status-popover-foot">点击状态灯可快速查看；更完整的日志与诊断见状态窗口。
+      <button class="status-popover-action" id="statusPopoverOpen" type="button">打开状态窗口</button>
+    </div>`;
+}
+
+function renderStatusPopover() {
+  const popover = $("statusPopover");
+  if (!popover) return;
+  popover.innerHTML = statusPopoverHtml();
+  $("statusPopoverOpen")?.addEventListener("click", () => {
+    closeStatusPopover();
+    openSecondary("status");
+  });
+}
+
+function toggleStatusPopover() {
+  const popover = $("statusPopover");
+  if (!popover) return;
+  if (!popover.hidden) {
+    closeStatusPopover();
+    return;
+  }
+  hideComposerPopovers();
+  renderStatusPopover();
+  popover.hidden = false;
+  $("runtimePill")?.setAttribute("aria-expanded", "true");
+  void refreshStatusMcpLiveStatus();
 }
 
 function showToast(message, kind = "") {
@@ -1199,6 +1602,94 @@ function showToast(message, kind = "") {
   toast.classList.add("visible");
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => toast.classList.remove("visible"), 3600);
+}
+
+let textPromptResolve = null;
+let confirmResolve = null;
+
+function closeTextPrompt() {
+  const dialog = $("textPromptDialog");
+  if (dialog) dialog.hidden = true;
+  if (textPromptResolve) {
+    const resolve = textPromptResolve;
+    textPromptResolve = null;
+    resolve(null);
+  }
+}
+
+function openTextPrompt(options = {}) {
+  const dialog = $("textPromptDialog");
+  if (!dialog) return Promise.resolve(null);
+  closeProjectMenu();
+  $("textPromptTitle").textContent = options.title || "重命名";
+  $("textPromptLabel").textContent = options.label || "名称";
+  $("textPromptSave").textContent = options.confirmLabel || "保存";
+  const input = $("textPromptInput");
+  input.value = String(options.value || "");
+  dialog.hidden = false;
+  requestAnimationFrame(() => {
+    input.focus();
+    input.select();
+  });
+  if (textPromptResolve) {
+    const resolve = textPromptResolve;
+    textPromptResolve = null;
+    resolve(null);
+  }
+  return new Promise((resolve) => {
+    textPromptResolve = resolve;
+  });
+}
+
+function acceptTextPrompt() {
+  const input = $("textPromptInput");
+  const value = String(input?.value || "").trim();
+  if (!value) {
+    input?.focus();
+    return;
+  }
+  const resolve = textPromptResolve;
+  textPromptResolve = null;
+  $("textPromptDialog").hidden = true;
+  if (resolve) resolve(value);
+}
+
+function closeConfirmDialog() {
+  const dialog = $("confirmDialog");
+  if (dialog) dialog.hidden = true;
+  if (confirmResolve) {
+    const resolve = confirmResolve;
+    confirmResolve = null;
+    resolve(false);
+  }
+}
+
+function openConfirmDialog(options = {}) {
+  const dialog = $("confirmDialog");
+  if (!dialog) return Promise.resolve(false);
+  closeProjectMenu();
+  $("confirmKicker").textContent = options.kicker || "确认";
+  $("confirmTitle").textContent = options.title || "确认操作";
+  $("confirmBody").textContent = options.body || "";
+  $("confirmAccept").textContent = options.confirmLabel || "确认";
+  $("confirmAccept").classList.toggle("danger", Boolean(options.danger));
+  dialog.hidden = false;
+  requestAnimationFrame(() => $("confirmAccept")?.focus());
+  if (confirmResolve) {
+    const resolve = confirmResolve;
+    confirmResolve = null;
+    resolve(false);
+  }
+  return new Promise((resolve) => {
+    confirmResolve = resolve;
+  });
+}
+
+function acceptConfirmDialog() {
+  const resolve = confirmResolve;
+  confirmResolve = null;
+  $("confirmDialog").hidden = true;
+  if (resolve) resolve(true);
 }
 
 function showStatusBanner(message, options = {}) {
@@ -1244,6 +1735,7 @@ function renderUpdateBanner(nextState) {
   const banner = $("updateBanner");
   if (!banner) return;
   state.update = nextState && typeof nextState === "object" ? nextState : null;
+  refreshStatusPopoverIfOpen();
   const update = state.update;
   const status = update?.status;
   const visibleStatuses = new Set(["available", "downloading", "downloaded", "error", "installing"]);
@@ -1454,6 +1946,12 @@ function paletteActions() {
     { group: "视图", label: "放大 10%", detail: `当前 ${Math.round(state.zoomFactor * 100)}%`, hint: "Ctrl++", run: () => stepZoom(0.1) },
     { group: "视图", label: "缩小 10%", detail: `当前 ${Math.round(state.zoomFactor * 100)}%`, hint: "Ctrl+-", run: () => stepZoom(-0.1) },
     { group: "视图", label: "恢复 100% 缩放", detail: "回到标准缩放", hint: "Ctrl+0", run: () => applyZoom(1) },
+    {
+      group: "视图",
+      label: "切换密度",
+      detail: state.uiDensity === "compact" ? "当前紧凑" : "当前舒适",
+      run: () => updateDensity(state.uiDensity === "compact" ? "comfortable" : "compact"),
+    },
     { group: "帮助", label: "快捷键总览", detail: "查看全部键盘操作", hint: "Ctrl+/", run: () => openShortcuts() },
     { group: "帮助", label: "清空排队", detail: state.queueCount ? `${state.queueCount} 条排队消息` : "当前没有排队", run: () => clearQueuedMessages() },
   ];
@@ -1955,6 +2453,27 @@ function appendToPrompt(text) {
   input.focus();
 }
 
+function attachmentId(prefix) {
+  return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+function attachmentName(filePath) {
+  const parts = String(filePath || "").split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) || "本地文件";
+}
+
+function countAttachments(kind) {
+  return state.attachments.filter((item) => item.kind === kind).length;
+}
+
+function attachmentPathSet() {
+  return new Set(
+    state.attachments
+      .filter((item) => item.path)
+      .map((item) => Attachments.pathKey(item.path)),
+  );
+}
+
 function readImageFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1966,7 +2485,7 @@ function readImageFile(file) {
         return;
       }
       resolve({
-        id: `image-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        id: attachmentId("image"),
         name: file.name || "粘贴的图片",
         mimeType: file.type || "image/png",
         data: dataUrl.slice(comma + 1),
@@ -1981,30 +2500,128 @@ function readImageFile(file) {
 function addImageAttachments(images) {
   const incoming = Array.from(images || []).filter((image) => image?.data && image?.mimeType);
   if (!incoming.length) return;
-  const room = Math.max(0, 4 - state.attachments.length);
+  const existing = attachmentPathSet();
+  const batch = new Set();
+  const unique = incoming.filter((image) => {
+    if (!image.path) return true;
+    const key = Attachments.pathKey(image.path);
+    if (existing.has(key) || batch.has(key)) return false;
+    batch.add(key);
+    return true;
+  });
+  if (!unique.length) return;
+  const room = Math.max(0, Attachments.MAX_IMAGE_ATTACHMENTS - countAttachments("image"));
   if (room === 0) {
-    showToast("最多附加 4 张图片", "error");
+    showToast(`最多附加 ${Attachments.MAX_IMAGE_ATTACHMENTS} 张图片`, "error");
     return;
   }
   state.attachments.push(
-    ...incoming.slice(0, room).map((image) => ({
-      id: image.id || `image-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    ...unique.slice(0, room).map((image) => ({
+      id: image.id || attachmentId("image"),
+      kind: "image",
       name: image.name || "图片",
       mimeType: image.mimeType,
       data: image.data,
+      path: image.path || "",
       preview: image.preview || `data:${image.mimeType};base64,${image.data}`,
     })),
   );
   renderAttachments();
-  if (incoming.length > room) showToast("最多附加 4 张图片", "error");
+  if (unique.length > room) showToast(`最多附加 ${Attachments.MAX_IMAGE_ATTACHMENTS} 张图片`, "error");
+}
+
+function addFileAttachments(files) {
+  const incoming = Array.from(files || []).filter(
+    (file) => file && typeof file.path === "string" && file.path.trim() && !file.error && !file.isDirectory,
+  );
+  if (!incoming.length) return;
+  const existing = attachmentPathSet();
+  const batch = new Set();
+  const unique = incoming.filter((file) => {
+    const key = Attachments.pathKey(file.path);
+    if (existing.has(key) || batch.has(key)) return false;
+    batch.add(key);
+    return true;
+  });
+  if (!unique.length) return;
+  const room = Math.max(0, Attachments.MAX_FILE_ATTACHMENTS - countAttachments("file"));
+  if (room === 0) {
+    showToast(`最多附加 ${Attachments.MAX_FILE_ATTACHMENTS} 个文件`, "error");
+    return;
+  }
+  state.attachments.push(
+    ...unique.slice(0, room).map((file) => ({
+      id: attachmentId("file"),
+      kind: "file",
+      name: file.name || attachmentName(file.path),
+      path: file.path,
+      size: Number(file.size) || 0,
+      mimeType: file.mimeType || "",
+    })),
+  );
+  renderAttachments();
+  if (unique.length > room) showToast(`最多附加 ${Attachments.MAX_FILE_ATTACHMENTS} 个文件`, "error");
+}
+
+async function addPathAttachments(paths) {
+  const list = Array.from(paths || []).filter((filePath) => typeof filePath === "string" && filePath.trim());
+  if (!list.length) return;
+  if (list.length > 16) showToast("一次最多处理 16 个文件", "warning");
+  let infos;
+  try {
+    infos = await window.pispider.inspectFilePaths(list.slice(0, 16));
+  } catch (error) {
+    showToast(error.message || "无法读取文件信息", "error");
+    return;
+  }
+  infos = Array.isArray(infos) ? infos : [];
+  if (!infos.length) {
+    showToast("没有读取到可添加的文件", "error");
+    return;
+  }
+  const failed = infos.filter((info) => info?.error);
+  const directories = infos.filter((info) => info?.isDirectory);
+  if (failed.length) showToast(`${failed.length} 个文件无法读取`, "error");
+  if (directories.length) showToast("暂不支持直接添加文件夹", "warning");
+
+  const seen = attachmentPathSet();
+  const batch = new Set();
+  const usable = infos.filter((info) => {
+    if (!info?.isFile || info.error) return false;
+    const key = Attachments.pathKey(info.path);
+    if (seen.has(key) || batch.has(key)) return false;
+    batch.add(key);
+    return true;
+  });
+  const imageInfos = usable.filter((info) => info.isImage);
+  const fileInfos = usable.filter((info) => !info.isImage);
+
+  if (imageInfos.length) {
+    const room = Math.max(0, Attachments.MAX_IMAGE_ATTACHMENTS - countAttachments("image"));
+    if (room === 0) {
+      showToast(`最多附加 ${Attachments.MAX_IMAGE_ATTACHMENTS} 张图片`, "error");
+    } else {
+      const selected = imageInfos.slice(0, room);
+      let loaded = [];
+      try {
+        loaded = await window.pispider.readImageFiles(selected.map((info) => info.path));
+      } catch (error) {
+        showToast(error.message || "无法读取图片", "error");
+      }
+      if (loaded.length < selected.length) showToast("部分图片读取失败或超过 20 MB", "error");
+      addImageAttachments(loaded);
+      if (imageInfos.length > room) showToast(`最多附加 ${Attachments.MAX_IMAGE_ATTACHMENTS} 张图片`, "error");
+    }
+  }
+  if (fileInfos.length) addFileAttachments(fileInfos);
 }
 
 async function addImageFiles(files) {
   const images = Array.from(files || []).filter((file) => file && file.type?.startsWith("image/"));
   if (!images.length) return;
-  const room = Math.max(0, 4 - state.attachments.length);
+  const room = Math.max(0, Attachments.MAX_IMAGE_ATTACHMENTS - countAttachments("image"));
   if (room === 0) {
-    showToast("最多附加 4 张图片", "error");
+    showToast(`最多附加 ${Attachments.MAX_IMAGE_ATTACHMENTS} 张图片`, "error");
     return;
   }
   try {
@@ -2015,23 +2632,124 @@ async function addImageFiles(files) {
   }
 }
 
+function filePathFromTransfer(file) {
+  try {
+    const pathFromBridge = window.pispider?.getPathForFile?.(file);
+    if (pathFromBridge) return pathFromBridge;
+  } catch {
+    // Fall through to the legacy File.path field.
+  }
+  return typeof file?.path === "string" ? file.path : "";
+}
+
+async function addAttachmentFiles(files) {
+  const list = Array.from(files || []).filter(Boolean);
+  if (!list.length) return;
+  const paths = [];
+  const inlineImages = [];
+  let unsupported = 0;
+  for (const file of list) {
+    const filePath = filePathFromTransfer(file);
+    if (filePath) paths.push(filePath);
+    else if (file.type?.startsWith("image/")) inlineImages.push(file);
+    else unsupported += 1;
+  }
+  if (paths.length) await addPathAttachments(paths);
+  if (inlineImages.length) await addImageFiles(inlineImages);
+  if (unsupported) showToast("无法读取文件路径，请用回形针选择文件", "error");
+}
+
+function setFileAttachmentAvailability(paths, unavailable) {
+  const keys = new Set((paths || []).map(Attachments.pathKey));
+  if (!keys.size) return;
+  let changed = false;
+  state.attachments = state.attachments.map((item) => {
+    if (item.kind !== "file" || !keys.has(Attachments.pathKey(item.path))) return item;
+    if (Boolean(item.unavailable) === unavailable) return item;
+    changed = true;
+    return { ...item, unavailable };
+  });
+  if (changed) renderAttachments();
+}
+
+async function snapshotFileAttachments(files) {
+  if (!files.length || typeof window.pispider?.snapshotFileAttachments !== "function") return files;
+  let response;
+  try {
+    response = await window.pispider.snapshotFileAttachments(
+      files.map((file) => file.path),
+      state.session?.sessionFile || "",
+    );
+  } catch (error) {
+    showToast(error.message || "无法创建附件快照", "error");
+    return null;
+  }
+  if (!response?.ok) {
+    const failedPaths = Array.isArray(response?.failedPaths) ? response.failedPaths : [];
+    setFileAttachmentAvailability(failedPaths, true);
+    showToast(response?.error || "无法创建附件快照", "error");
+    return null;
+  }
+  setFileAttachmentAvailability(
+    files.map((file) => file.path),
+    false,
+  );
+  const bySource = new Map(
+    (response.files || []).map((file) => [Attachments.pathKey(file.sourcePath), file]),
+  );
+  const resolved = files.map((file) => {
+    const snapshot = bySource.get(Attachments.pathKey(file.path));
+    return snapshot
+      ? {
+          ...file,
+          path: snapshot.path,
+          sourcePath: snapshot.sourcePath,
+          snapshot: snapshot.snapshot,
+        }
+      : file;
+  });
+  const fallback = resolved.filter((file) => file.snapshot === false);
+  if (fallback.length) {
+    showToast(`${fallback.length} 个文件超过快照上限，将直接使用原路径`, "warning");
+  }
+  return resolved;
+}
+
+function renderFileAttachment(file) {
+  const size = Attachments.formatBytes(file.size);
+  const unavailable = Boolean(file.unavailable);
+  const meta = unavailable ? "源文件不可读" : size ? `${size} · 本地文件` : "本地文件";
+  return `
+    <div class="attachment-item attachment-file${unavailable ? " is-unavailable" : ""}" title="${escapeHtml(file.path)}">
+      <span class="attachment-file-badge">${escapeHtml(Attachments.extensionLabel(file))}</span>
+      <span class="attachment-file-copy">
+        <span class="attachment-file-name">${escapeHtml(file.name)}</span>
+        <span class="attachment-file-meta">${escapeHtml(meta)}</span>
+      </span>
+      <button class="attachment-remove attachment-file-remove" type="button" data-attachment-id="${escapeHtml(file.id)}" aria-label="移除文件">×</button>
+    </div>
+  `;
+}
+
+function renderImageAttachment(image) {
+  return `
+    <div class="attachment-item attachment-image" title="${escapeHtml(image.name)}">
+      <img src="${image.preview}" alt="${escapeHtml(image.name)}" />
+      <button class="attachment-remove" type="button" data-attachment-id="${escapeHtml(image.id)}" aria-label="移除图片">×</button>
+    </div>
+  `;
+}
+
 function renderAttachments() {
   const list = $("attachmentList");
   if (!list) return;
   list.hidden = state.attachments.length === 0;
   list.innerHTML = state.attachments
-    .map(
-      (image) => `
-        <div class="attachment-item">
-          <img src="${image.preview}" alt="${escapeHtml(image.name)}" />
-          <button class="attachment-remove" type="button" data-attachment-id="${escapeHtml(image.id)}" aria-label="移除图片">×</button>
-        </div>
-      `,
-    )
+    .map((item) => (item.kind === "file" ? renderFileAttachment(item) : renderImageAttachment(item)))
     .join("");
   list.querySelectorAll("[data-attachment-id]").forEach((button) => {
     button.addEventListener("click", () => {
-      state.attachments = state.attachments.filter((image) => image.id !== button.dataset.attachmentId);
+      state.attachments = state.attachments.filter((item) => item.id !== button.dataset.attachmentId);
       renderAttachments();
     });
   });
@@ -2068,8 +2786,18 @@ function renderFileSuggestions() {
   }
   box.innerHTML = fileSuggestionItems
     .map(
-      (file, index) =>
-        `<button class="file-suggestion${index === 0 ? " is-active" : ""}" type="button" data-file="${escapeHtml(file)}">${escapeHtml(file)}</button>`,
+      (file, index) => {
+        const path = typeof file === "string" ? file : String(file?.path || "");
+        const preview = typeof file === "string" ? "" : String(file?.preview || "");
+        const line = typeof file === "string" ? 0 : Number(file?.line || 0);
+        return `<button class="file-suggestion${index === 0 ? " is-active" : ""}" type="button" data-file="${escapeHtml(
+          path,
+        )}"><span class="file-suggestion-path">${escapeHtml(path)}</span>${
+          preview
+            ? `<span class="file-suggestion-preview"><span class="file-suggestion-line">${line ? `L${line}` : "内容"}</span>${escapeHtml(preview)}</span>`
+            : ""
+        }</button>`;
+      },
     )
     .join("");
   box.hidden = false;
@@ -2106,10 +2834,12 @@ async function updateFileSuggestions() {
 
 function applyFileSuggestion(file) {
   if (!file || !fileSuggestionToken) return;
+  const filePath = typeof file === "string" ? file : String(file?.path || "");
+  if (!filePath) return;
   const input = $("promptInput");
   const before = input.value.slice(0, fileSuggestionToken.start);
   const after = input.value.slice(fileSuggestionToken.end);
-  const inserted = `@${file} `;
+  const inserted = `@${filePath} `;
   input.value = `${before}${inserted}${after}`;
   const cursor = before.length + inserted.length;
   input.setSelectionRange(cursor, cursor);
@@ -2193,32 +2923,41 @@ function renderCommandSuggestions() {
 
 async function updateCommandSuggestions() {
   const token = currentCommandToken();
-  if (!token) {
+  const psToken = token ? null : currentPsArgumentToken();
+  if (!token && !psToken) {
     hideCommandSuggestions();
     return;
   }
   const requestId = ++commandSuggestionRequest;
-  const commands = await loadCommands();
+  const commands = token ? await loadCommands() : null;
   if (requestId !== commandSuggestionRequest) return;
   const current = currentCommandToken();
-  if (!current || current.query !== token.query) return;
-  commandSuggestionToken = current;
-  const query = current.query;
-  commandSuggestionItems = Slash.filterCommands(commands, query);
+  const currentPs = currentPsArgumentToken();
+  if (token && (!current || current.query !== token.query)) return;
+  if (psToken && (!currentPs || currentPs.key !== psToken.key)) return;
+  commandSuggestionToken = token ? `command:${token.query}` : `ps:${psToken.key}`;
+  commandSuggestionItems = token ? Slash.filterCommands(commands, token.query) : psToken.items;
   renderCommandSuggestions();
+}
+
+function currentPsArgumentToken() {
+  if (!Slash?.psArgumentCompletions) return null;
+  const input = $("promptInput");
+  return Slash.psArgumentCompletions(input.value);
 }
 
 function applyCommandSuggestion(command) {
   if (!command?.name) return;
   const input = $("promptInput");
   const name = String(command.name).replace(/^\//, "");
-  input.value = `/${name} `;
+  const insert = String(command.insert || `/${name}`);
+  input.value = `${insert} `;
   const cursor = input.value.length;
   input.setSelectionRange(cursor, cursor);
   autoResize();
-  hideCommandSuggestions();
   hideFileSuggestions();
   input.focus();
+  updateCommandSuggestions();
 }
 
 function slashCommandName(value) {
@@ -2234,11 +2973,11 @@ function isBuiltinCommand(name) {
  * Returns true when the command was handled locally (built-in executed or
  * rejected); false when it is an RPC command and should be sent as a prompt.
  */
-async function handleSlashCommand(parsed, images) {
+async function handleSlashCommand(parsed, images, files) {
   await loadCommands();
   if (isBuiltinCommand(parsed.name)) {
-    if (images.length) {
-      showToast("命令不能附加图片", "error");
+    if (images.length || files.length) {
+      showToast("命令不能附加附件", "error");
       return true;
     }
     await executeBuiltinCommand(parsed.name, parsed.args);
@@ -2557,6 +3296,7 @@ function queuedItems() {
 
 function renderQueue() {
   const popover = $("queuePopover");
+  refreshStatusPopoverIfOpen();
   const count = state.queueCount;
   const button = $("queueButton");
   button.hidden = count === 0;
@@ -2603,6 +3343,27 @@ function applyTheme(theme, persist = true) {
 function applyThemeFromMain(theme) {
   setThemeAppearance(theme);
   localStorage.setItem("pispider-theme", state.theme);
+}
+
+function setDensityAppearance(density) {
+  state.uiDensity = density === "compact" ? "compact" : "comfortable";
+  document.documentElement.dataset.density = state.uiDensity;
+}
+
+function applyDensityFromMain(density) {
+  setDensityAppearance(density);
+}
+
+async function updateDensity(density) {
+  const next = density === "compact" ? "compact" : "comfortable";
+  if (next === state.uiDensity) return;
+  try {
+    await window.pispider.setDensity(next);
+    setDensityAppearance(next);
+    showToast(next === "compact" ? "已切换为紧凑密度" : "已切换为舒适密度");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
 }
 
 async function loadCustomTheme() {
@@ -3182,7 +3943,12 @@ function renderHeader() {
   $("modelButton").title = `切换模型 · ${state.session?.model?.provider || ""}`.trim();
   $("thinkingChip").textContent = thinkingLabel();
   $("permissionChip").textContent = permissionLabel();
-  $("cwdLabel").textContent = "PiSpider";
+  const workspace = state.workspacePath || state.session?.cwd || "";
+  $("cwdLabel").textContent = workspaceLabel(workspace);
+  $("cwdPill").title = workspaceSelection(workspace)
+    ? `工作区：${workspace}（点击切换）`
+    : "默认空间：不绑定文件夹（点击切换工作区）";
+  renderWorkspaceSummary();
   $("streamingHint").textContent =
     state.extensionStatus ||
     state.extensionWidget ||
@@ -3192,7 +3958,6 @@ function renderHeader() {
   sendButton.innerHTML = state.streaming ? STOP_ICON : SEND_ICON;
   sendButton.title = state.streaming ? "停止" : "发送";
   sendButton.setAttribute("aria-label", state.streaming ? "停止" : "发送");
-  $("sessionCount").textContent = String(state.sessions.length);
   $("ruleCount").textContent = String(state.rules.length);
   $("skillCount").textContent = String(state.skills.length);
   $("mcpCount").textContent = String(state.mcpServers.length);
@@ -3471,6 +4236,7 @@ function renderAssistantContent(message, body, { skipThinking = false } = {}) {
 }
 
 function renderMessage(message) {
+  if (!isDisplayableMessage(message)) return null;
   if (message.role === "system") return null;
 
   const wrapper = document.createElement("article");
@@ -3566,6 +4332,7 @@ function toolKindLabel(name) {
   if (lower.includes("find") || lower.includes("glob")) return "查找";
   if (lower.includes("ls") || lower.includes("list")) return "目录";
   if (lower.includes("ps_task")) return "任务";
+  if (lower.includes("ask_user")) return "选择";
   return "工具";
 }
 
@@ -4584,18 +5351,98 @@ function renderToolCard(tool) {
   return details;
 }
 
+function sessionGroupKey(session) {
+  return workspaceGroupKey(session.cwd);
+}
+
 function sessionGroupLabel(session) {
-  if (session.pinned) return "置顶";
-  const updated = new Date(session.updatedAt);
-  if (Number.isNaN(updated.getTime())) return "更早";
-  const today = new Date();
-  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-  const startOfUpdated = new Date(updated.getFullYear(), updated.getMonth(), updated.getDate());
-  const days = Math.floor((startOfToday - startOfUpdated) / 86_400_000);
-  if (days <= 0) return "今天";
-  if (days === 1) return "昨天";
-  if (days < 7) return "本周";
-  return "更早";
+  return projectDisplayLabel(session.cwd);
+}
+
+function projectGroupsForSidebar(sessions = []) {
+  const groups = new Map();
+  const hidden = hiddenProjectKeys();
+  const archived = archivedProjectKeys();
+  const aliasOwner = new Map();
+  for (const project of state.projects) {
+    const ownerKey = workspaceGroupKey(project.path);
+    if (!ownerKey || ownerKey === "__default") continue;
+    for (const key of projectEntryKeys(project)) {
+      if (key !== ownerKey) aliasOwner.set(key, ownerKey);
+    }
+  }
+  const currentPath = state.workspacePath || state.session?.cwd || "";
+  const currentKey = aliasOwner.get(workspaceGroupKey(currentPath)) || workspaceGroupKey(currentPath);
+  let order = 0;
+  for (const project of state.projects) {
+    const key = workspaceGroupKey(project.path);
+    if (!key || key === "__default" || hidden.has(key) || groups.has(key)) continue;
+    groups.set(key, {
+      key,
+      label: project.label,
+      path: project.path,
+      sessions: [],
+      missing: Boolean(project.missing),
+      archived: archived.has(key),
+      order: order++,
+    });
+  }
+  for (const session of sessions) {
+    const rawKey = sessionGroupKey(session);
+    const key = aliasOwner.get(rawKey) || rawKey;
+    if (hidden.has(key)) continue;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        label: sessionGroupLabel(session),
+        path: session.cwd || "",
+        sessions: [],
+        missing: false,
+        archived: archived.has(key),
+        order: 10000 + order++,
+      });
+    }
+    groups.get(key).sessions.push(session);
+  }
+  if (currentKey && currentKey !== "__default" && !hidden.has(currentKey) && !groups.has(currentKey)) {
+    groups.set(currentKey, {
+      key: currentKey,
+      label: projectDisplayLabel(currentPath),
+      path: projectRegistryEntry(currentPath)?.path || currentPath,
+      sessions: [],
+      missing: false,
+      archived: archived.has(currentKey),
+      order: 10000 + order++,
+    });
+  }
+  const defaultKey = workspaceGroupKey("");
+  if (!groups.has(defaultKey)) {
+    groups.set(defaultKey, {
+      key: defaultKey,
+      label: "默认空间",
+      path: "",
+      sessions: [],
+      missing: false,
+      archived: false,
+      order: 20000,
+    });
+  }
+  const registryOrder = new Map(state.projects.map((project, index) => [workspaceGroupKey(project.path), index]));
+  const pinnedKeys = new Set(
+    state.pinnedProjects.map((entry) => aliasOwner.get(workspaceGroupKey(entry)) || workspaceGroupKey(entry)),
+  );
+  for (const group of groups.values()) {
+    group.pinned = group.key !== defaultKey && !group.archived && pinnedKeys.has(group.key);
+  }
+  return [...groups.values()].sort((left, right) => {
+    if (left.key === defaultKey) return 1;
+    if (right.key === defaultKey) return -1;
+    const pinnedDelta = Number(right.pinned) - Number(left.pinned);
+    if (pinnedDelta) return pinnedDelta;
+    const leftIndex = registryOrder.has(left.key) ? registryOrder.get(left.key) : left.order;
+    const rightIndex = registryOrder.has(right.key) ? registryOrder.get(right.key) : right.order;
+    return leftIndex - rightIndex;
+  });
 }
 
 function orderedSessionsByManualOrder() {
@@ -4637,7 +5484,7 @@ function sessionSortRowHtml(session, position) {
 }
 
 function renderSessionSortMode(list) {
-  const ordered = orderedSessionsByManualOrder();
+  const ordered = orderedSessionsByManualOrder().filter((session) => !session.archived);
   const groups = [
     { label: "置顶会话", pinned: true },
     { label: "最近会话", pinned: false },
@@ -4800,15 +5647,21 @@ function highlightText(value, query) {
 
 function sessionRowHtml(session, index, searchResult = null) {
   const active = state.session?.sessionFile === session.path;
+  const archived = Boolean(session.archived);
   const searchActive = Number.isInteger(index) && index === state.sessionSearchActive;
   const confirming = state.confirmDeleteSession === session.path;
+  const archiveDisabled = active && !archived;
+  const archiveLabel = archived ? "取消归档" : active ? "当前会话不能归档" : "归档会话";
+  const archiveIcon = archived
+    ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4z"/><path d="M3 4h18v3H3z"/><path d="M9.5 17v-6"/><path d="M7 13.5l2.5-2.5 2.5 2.5"/></svg>'
+    : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4z"/><path d="M3 4h18v3H3z"/><path d="M9.5 12h5"/></svg>';
   const searchPreview = searchResult
     ? `${searchResult.matchField ? `${searchResult.matchField} · ` : ""}${searchResult.snippet || session.preview || ""}`
     : "";
   return `
       <div class="session-row ${active ? "active" : ""} ${session.pinned ? "pinned" : ""} ${
-        confirming ? "confirming" : ""
-      } ${searchActive ? "search-active" : ""}">
+        archived ? "archived" : ""
+      } ${confirming ? "confirming" : ""} ${searchActive ? "search-active" : ""}">
         <button class="session-item ${active ? "active" : ""}" data-session="${escapeHtml(
           session.path,
         )}" ${Number.isInteger(index) ? `data-search-index="${index}"` : ""} type="button"${
@@ -4824,6 +5677,11 @@ function sessionRowHtml(session, index, searchResult = null) {
         )}" type="button" title="${session.pinned ? "取消置顶" : "置顶会话"}" aria-label="${
           session.pinned ? "取消置顶" : "置顶会话"
         }">${session.pinned ? "★" : "☆"}</button>
+        <button class="session-archive ${archived ? "on" : ""}" data-archive-session="${escapeHtml(
+          session.path,
+        )}" data-archive-state="${archived ? "true" : "false"}" type="button" title="${
+          archiveLabel
+        }" aria-label="${archiveLabel}"${archiveDisabled ? " disabled" : ""}>${archiveIcon}</button>
         ${
           active
             ? ""
@@ -4917,42 +5775,584 @@ async function runSessionSearch(query = state.search.trim()) {
   renderSessions();
 }
 
+function projectGroupByKey(key) {
+  return projectGroupsForSidebar(state.sessions).find((group) => group.key === key) || null;
+}
+
+function closeProjectMenu() {
+  const menu = $("projectMenu");
+  if (menu) menu.hidden = true;
+  document.querySelectorAll("[data-project-menu]").forEach((button) => {
+    button.setAttribute("aria-expanded", "false");
+  });
+  state.projectMenuKey = "";
+}
+
+function projectMenuHtml(group) {
+  const active = currentProjectGroupKey() === group.key;
+  const isDefault = group.key === "__default";
+  const isArchived = Boolean(group.archived);
+  const projects = projectGroupsForSidebar(state.sessions).filter(
+    (item) => item.key !== "__default" && !item.archived,
+  );
+  const siblings = projects.filter((item) => Boolean(item.pinned) === Boolean(group.pinned));
+  const index = siblings.findIndex((item) => item.key === group.key);
+  const items = [];
+  if (!active) {
+    items.push(
+      `<button class="project-menu-item" data-project-action="switch" type="button"${
+        group.missing ? " disabled" : ""
+      }>${group.missing ? "目录不存在，无法切换" : "切换到此空间"}</button>`,
+    );
+  } else if (isDefault) {
+    items.push(`<button class="project-menu-item" type="button" disabled>当前空间</button>`);
+  }
+  if (!isDefault) {
+    if (group.missing) {
+      items.push(`<button class="project-menu-item" data-project-action="rebind" type="button">重新绑定目录…</button>`);
+    }
+    items.push(`<button class="project-menu-item" data-project-action="rename" type="button">重命名项目</button>`);
+    if (!isArchived) {
+      items.push(
+        `<button class="project-menu-item" data-project-action="pin" type="button">${
+          group.pinned ? "取消置顶" : "置顶项目"
+        }</button>`,
+      );
+    }
+    items.push(
+      `<button class="project-menu-item" data-project-action="archive" type="button"${
+        active && !isArchived ? " disabled" : ""
+      } title="${active && !isArchived ? "当前工作区不能归档" : ""}">${
+        isArchived ? "取消归档项目" : "归档项目"
+      }</button>`,
+    );
+    items.push(
+      `<button class="project-menu-item" data-project-action="open" type="button"${
+        group.missing ? " disabled" : ""
+      }>打开文件夹</button>`,
+    );
+    if (!isArchived) {
+      items.push(`<div class="project-menu-sep"></div>`);
+      items.push(
+        `<button class="project-menu-item" data-project-action="up" type="button"${
+          index <= 0 ? " disabled" : ""
+        }>上移</button>`,
+      );
+      items.push(
+        `<button class="project-menu-item" data-project-action="down" type="button"${
+          index < 0 || index >= siblings.length - 1 ? " disabled" : ""
+        }>下移</button>`,
+      );
+    }
+    items.push(`<div class="project-menu-sep"></div>`);
+    items.push(
+      `<button class="project-menu-item danger" data-project-action="remove" type="button"${
+        active ? " disabled" : ""
+      } title="${active ? "当前工作区不能直接从项目树移除" : "从项目树移除"}">从项目树移除</button>`,
+    );
+  }
+  return items.join("");
+}
+
+function openProjectMenu(button, key) {
+  const group = projectGroupByKey(key);
+  const menu = $("projectMenu");
+  if (!group || !menu) return;
+  closeProjectMenu();
+  state.projectMenuKey = key;
+  menu.innerHTML = projectMenuHtml(group);
+  menu.hidden = false;
+  button.setAttribute("aria-expanded", "true");
+  const rect = button.getBoundingClientRect();
+  const width = 184;
+  const left = Math.max(10, Math.min(window.innerWidth - width - 10, rect.right - width));
+  menu.style.left = `${left}px`;
+  menu.style.top = `${rect.bottom + 4}px`;
+  requestAnimationFrame(() => {
+    if (menu.hidden) return;
+    const height = menu.getBoundingClientRect().height;
+    if (rect.bottom + height + 8 > window.innerHeight) {
+      menu.style.top = `${Math.max(8, rect.top - height - 4)}px`;
+    }
+  });
+}
+
+async function moveProject(group, direction) {
+  const groups = projectGroupsForSidebar(state.sessions).filter(
+    (item) => item.key !== "__default" && item.path && !item.archived,
+  );
+  const siblings = groups.filter((item) => Boolean(item.pinned) === Boolean(group.pinned));
+  const index = siblings.findIndex((item) => item.key === group.key);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= siblings.length) return;
+  const paths = groups.map((item) => item.path);
+  const from = paths.indexOf(group.path);
+  const to = paths.indexOf(siblings[target].path);
+  if (from < 0 || to < 0) return;
+  [paths[from], paths[to]] = [paths[to], paths[from]];
+  await window.pispider.reorderProjects(paths);
+  await refreshProjects();
+}
+
+async function renameProject(group) {
+  if (!group?.path || group.key === "__default") return;
+  const label = await openTextPrompt({
+    title: "重命名项目",
+    label: group.path,
+    value: group.label,
+  });
+  if (!label) return;
+  try {
+    await window.pispider.renameProject(group.path, label);
+    await refreshProjects();
+    renderWorkspaceSummary();
+    showToast("项目已重命名", "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+async function toggleProjectPin(group) {
+  if (!group?.path || group.key === "__default") return;
+  try {
+    await window.pispider.pinProject(group.path, !group.pinned);
+    await refreshProjects();
+    showToast(group.pinned ? "已取消置顶" : "项目已置顶", "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+async function toggleProjectArchive(group) {
+  if (!group?.path || group.key === "__default") return;
+  const wasArchived = Boolean(group.archived);
+  if (!wasArchived && currentProjectGroupKey() === group.key) {
+    showToast("当前工作区不能归档", "warning");
+    return;
+  }
+  try {
+    await window.pispider.archiveProject(group.path, !wasArchived);
+    if (!wasArchived) state.archiveExpanded = true;
+    await refreshProjects();
+    if (wasArchived && !state.archivedProjects.length) state.archiveExpanded = false;
+    showToast(wasArchived ? "已取消归档" : "项目已归档", "success");
+    renderSessions();
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+async function switchProjectGroup(group) {
+  if (!group || group.missing) return;
+  const active = currentProjectGroupKey() === group.key;
+  if (active) {
+    const key = group.key;
+    if (state.collapsedProjects.has(key)) state.collapsedProjects.delete(key);
+    else state.collapsedProjects.add(key);
+    renderSessions();
+    return;
+  }
+  if (state.streaming || state.shellRunning) {
+    showToast("Agent 正在工作，请先停止再切换工作区", "error");
+    return;
+  }
+  try {
+    if (group.archived) {
+      await window.pispider.archiveProject(group.path, false);
+      await refreshProjects();
+    }
+    await selectWorkspace(group.path || "");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+async function removeProject(group) {
+  if (!group?.path || group.key === "__default") return;
+  const active = currentProjectGroupKey() === group.key;
+  if (active) return;
+  const count = group.sessions.length;
+  const confirmed = await openConfirmDialog({
+    kicker: "项目",
+    title: "从项目树移除",
+    body: count
+      ? `${group.label} 下还有 ${count} 个会话。这里只移除项目树条目，不删除文件夹和会话；之后可从工作区菜单恢复。`
+      : `${group.label} 将从项目树移除，不删除文件夹。之后可从工作区菜单恢复。`,
+    confirmLabel: "移除",
+    danger: true,
+  });
+  if (!confirmed) return;
+  try {
+    await window.pispider.removeProject(group.path);
+    await refreshProjects();
+    showToast("项目已从项目树移除", "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+async function rebindProject(group) {
+  if (!group?.path || group.key === "__default") return;
+  try {
+    const target = await window.pispider.pickProjectDirectory();
+    if (!target) return;
+    await window.pispider.rebindProject(group.path, target);
+    await refreshProjects();
+    renderWorkspaceSummary();
+    showToast("项目目录已重新绑定", "success");
+  } catch (error) {
+    showToast(error.message || "重新绑定项目目录失败", "error");
+  }
+}
+
+async function handleProjectMenuAction(action) {
+  const group = projectGroupByKey(state.projectMenuKey);
+  closeProjectMenu();
+  if (!group) return;
+  if (action === "switch") {
+    if (group.missing) return;
+    await switchProjectGroup(group);
+    return;
+  }
+  if (action === "rebind") {
+    await rebindProject(group);
+    return;
+  }
+  if (action === "rename") {
+    await renameProject(group);
+    return;
+  }
+  if (action === "pin") {
+    await toggleProjectPin(group);
+    return;
+  }
+  if (action === "archive") {
+    await toggleProjectArchive(group);
+    return;
+  }
+  if (action === "open") {
+    if (group.path) window.pispider.openPath(group.path).catch((error) => showToast(error.message, "error"));
+    return;
+  }
+  if (action === "up") {
+    await moveProject(group, -1);
+    return;
+  }
+  if (action === "down") {
+    await moveProject(group, 1);
+    return;
+  }
+  if (action === "remove") {
+    await removeProject(group);
+  }
+}
+
+function projectGroupHtml(group) {
+  const path = group.path || "";
+  const collapsed = state.collapsedProjects.has(group.key);
+  const active = currentProjectGroupKey() === group.key;
+  const missing = Boolean(group.missing);
+  const switchable = !active && !missing;
+  const nameAction = switchable
+    ? ` data-project-switch="${escapeHtml(group.key)}"`
+    : active
+      ? ` data-project-toggle="${escapeHtml(group.key)}"`
+      : "";
+  return `<div class="project-group${active ? " active" : ""}${missing ? " missing" : ""}${
+    group.pinned ? " pinned" : ""
+  }${group.archived ? " archived" : ""}" data-project-key="${escapeHtml(group.key)}">
+    <div class="project-head">
+      <button class="project-toggle" type="button" data-project-toggle="${escapeHtml(group.key)}" aria-expanded="${
+        collapsed ? "false" : "true"
+      }" aria-label="${collapsed ? "展开" : "折叠"} ${escapeHtml(group.label)}" title="${
+        collapsed ? "展开" : "折叠"
+      }">
+        <span class="project-chevron" aria-hidden="true">
+          <svg viewBox="0 0 10 10" width="9" height="9" fill="none">
+            <path d="m2.5 4 2.5 2.5L7.5 4" stroke="currentColor" stroke-width="1.2"/>
+          </svg>
+        </span>
+      </button>
+      <button class="project-name" type="button"${nameAction}${missing && !active ? " disabled" : ""} title="${escapeHtml(
+        missing
+          ? `${group.label}（目录不存在）`
+          : active
+            ? `${group.label}（当前工作区，点击折叠）`
+            : `切换到 ${group.label}`,
+      )}">
+        <span class="project-folder-icon" aria-hidden="true">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+            <path d="M2.5 5.2h4l1.1 1.3h5.9v6H2.5V5.2Z" stroke="currentColor" stroke-width="1.1"/>
+          </svg>
+        </span>
+        <span class="project-title">${escapeHtml(group.label)}</span>
+        ${group.pinned ? '<span class="project-pinned-mark" title="已置顶">★</span>' : ""}
+        ${missing ? '<span class="project-missing" title="目录不存在">!</span>' : ""}
+        <span class="project-count">${group.sessions.length}</span>
+      </button>
+      <button class="project-actions" type="button" data-project-menu="${escapeHtml(group.key)}" title="项目操作" aria-label="项目操作">
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+          <circle cx="3.2" cy="8" r="1.1" fill="currentColor"/>
+          <circle cx="8" cy="8" r="1.1" fill="currentColor"/>
+          <circle cx="12.8" cy="8" r="1.1" fill="currentColor"/>
+        </svg>
+      </button>
+      <button class="project-new" type="button" ${missing ? "disabled" : `data-project-path="${escapeHtml(path)}"`} title="${
+        missing ? "目录不存在" : `在 ${escapeHtml(group.label)} 新建会话`
+      }" aria-label="在 ${escapeHtml(group.label)} 新建会话">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
+          <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.4"/>
+        </svg>
+      </button>
+    </div>
+    <div class="project-sessions"${collapsed ? " hidden" : ""}>${
+      group.sessions.length
+        ? group.sessions.map((session) => sessionRowHtml(session)).join("")
+        : `<div class="project-empty">${missing ? "目录不存在，可从 ⋯ 重新绑定或移除" : "暂无会话，点 + 新建"}</div>`
+    }</div>
+  </div>`;
+}
+
+function projectArchiveSectionHtml(groups) {
+  if (!groups.length) return "";
+  const expanded = state.projectFilter.trim() ? true : state.archiveExpanded;
+  return `<div class="project-archive${expanded ? " expanded" : ""}">
+    <button class="project-archive-head" type="button" data-project-archive-toggle aria-expanded="${expanded}">
+      <span class="project-archive-title">已归档</span>
+      <span class="section-count">${groups.length}</span>
+      <span class="project-archive-chevron" aria-hidden="true">
+        <svg viewBox="0 0 10 10" width="9" height="9" fill="none">
+          <path d="m2.5 4 2.5 2.5L7.5 4" stroke="currentColor" stroke-width="1.2"/>
+        </svg>
+      </span>
+    </button>
+    <div class="project-archive-list"${expanded ? "" : " hidden"}>${groups
+      .map((group) => projectGroupHtml(group))
+      .join("")}</div>
+  </div>`;
+}
+
+function handleSessionListClick(event) {
+  if (event.target.closest("[data-exit-session-sort]")) {
+    event.stopPropagation();
+    state.sessionSortMode = false;
+    renderSessions();
+    return;
+  }
+  if (event.target.closest("[data-reset-session-order]")) {
+    event.stopPropagation();
+    resetSessionOrder();
+    return;
+  }
+  const projectMenuButton = event.target.closest("[data-project-menu]");
+  if (projectMenuButton) {
+    event.stopPropagation();
+    openProjectMenu(projectMenuButton, projectMenuButton.dataset.projectMenu || "");
+    return;
+  }
+  const sortButton = event.target.closest("[data-search-sort]");
+  if (sortButton) {
+    event.stopPropagation();
+    state.sessionSearchSort = sortButton.dataset.searchSort === "recent" ? "recent" : "relevance";
+    state.sessionSearchActive = -1;
+    scheduleSessionSearch(0);
+    return;
+  }
+  const projectToggle = event.target.closest("[data-project-toggle]");
+  if (projectToggle) {
+    event.stopPropagation();
+    const key = projectToggle.dataset.projectToggle || "";
+    if (state.collapsedProjects.has(key)) state.collapsedProjects.delete(key);
+    else state.collapsedProjects.add(key);
+    renderSessions();
+    return;
+  }
+  const projectArchiveToggle = event.target.closest("[data-project-archive-toggle]");
+  if (projectArchiveToggle) {
+    event.stopPropagation();
+    state.archiveExpanded = !state.archiveExpanded;
+    renderSessions();
+    return;
+  }
+  const projectSwitch = event.target.closest("[data-project-switch]");
+  if (projectSwitch) {
+    event.stopPropagation();
+    void switchProjectGroup(projectGroupByKey(projectSwitch.dataset.projectSwitch || ""));
+    return;
+  }
+  const projectNew = event.target.closest("[data-project-path]");
+  if (projectNew) {
+    event.stopPropagation();
+    void selectWorkspace(projectNew.dataset.projectPath || "");
+    return;
+  }
+  const archiveButton = event.target.closest("[data-archive-session]");
+  if (archiveButton) {
+    event.stopPropagation();
+    void toggleSessionArchive(
+      archiveButton.dataset.archiveSession,
+      archiveButton.dataset.archiveState !== "true",
+    );
+    return;
+  }
+  const pinButton = event.target.closest("[data-pin-session]");
+  if (pinButton) {
+    event.stopPropagation();
+    toggleSessionPin(pinButton.dataset.pinSession);
+    return;
+  }
+  const confirmButton = event.target.closest("[data-confirm-delete]");
+  if (confirmButton) {
+    event.stopPropagation();
+    deleteSession(confirmButton.dataset.confirmDelete);
+    return;
+  }
+  const cancelButton = event.target.closest("[data-cancel-delete]");
+  if (cancelButton) {
+    event.stopPropagation();
+    state.confirmDeleteSession = "";
+    renderSessions();
+    return;
+  }
+  const deleteButton = event.target.closest("[data-delete-session]");
+  if (deleteButton) {
+    event.stopPropagation();
+    state.confirmDeleteSession = deleteButton.dataset.deleteSession;
+    renderSessions();
+    return;
+  }
+  const button = event.target.closest("[data-session]");
+  if (button) {
+    if (state.confirmDeleteSession) {
+      state.confirmDeleteSession = "";
+      renderSessions();
+    }
+    switchSession(button.dataset.session);
+  }
+}
+
+function filteredProjectGroups(groups) {
+  const query = state.projectFilter.trim().toLowerCase();
+  if (!query) return groups;
+  return groups.filter((group) =>
+    `${group.label} ${group.path}`.toLowerCase().includes(query),
+  );
+}
+
+function toggleProjectFilter(forceOpen) {
+  const row = $("projectFilterRow");
+  const button = $("projectFilterButton");
+  const input = $("projectFilterInput");
+  const section = row?.closest(".projects-section");
+  const open = typeof forceOpen === "boolean" ? forceOpen : !state.projectFilterOpen;
+  state.projectFilterOpen = open;
+  if (row) row.hidden = !open;
+  if (section) section.classList.toggle("filtering", open);
+  if (button) {
+    button.classList.toggle("active", open);
+    button.setAttribute("aria-expanded", String(open));
+  }
+  if (open) {
+    input?.focus();
+    return;
+  }
+  if (input) input.value = "";
+  if (state.projectFilter) {
+    state.projectFilter = "";
+    renderSessions();
+  }
+}
+
+function sessionSearchGroups(results, sidebarGroups = projectGroupsForSidebar(state.sessions)) {
+  const groups = new Map();
+  for (let index = 0; index < results.length; index += 1) {
+    const result = results[index];
+    const session = result?.session;
+    if (!session) continue;
+    const key = projectAliasOwnerKey(session.cwd) || sessionGroupKey(session);
+    let group = groups.get(key);
+    if (!group) {
+      const sidebarGroup = sidebarGroups.find((item) => item.key === key);
+      group = {
+        key,
+        label: sidebarGroup?.label || projectDisplayLabel(session.cwd) || "未归档项目",
+        path: sidebarGroup?.path || session.cwd || "",
+        archived: Boolean(sidebarGroup?.archived),
+        rows: [],
+      };
+      groups.set(key, group);
+    }
+    group.rows.push({ result, index });
+  }
+  return [...groups.values()];
+}
+
+function sessionSearchGroupHtml(group) {
+  return `<div class="session-search-group" data-search-group="${escapeHtml(group.key)}">
+    <div class="session-group-head">
+      <span class="session-search-group-title">${escapeHtml(group.label)}</span>
+      ${group.archived ? '<span class="session-group-tag">已归档</span>' : ""}
+      <span class="section-count">${group.rows.length}</span>
+    </div>
+    ${group.rows.map(({ result, index }) => sessionRowHtml(result.session, index, result)).join("")}
+  </div>`;
+}
+
 function renderSessions() {
   const list = $("sessionList");
   const query = state.search.trim();
-  $("sessionCount").textContent = String(state.sessions.length);
+  const activeSessions = state.sessions.filter((session) => !session.archived);
+  const pinned = activeSessions.filter((session) => session.pinned);
+  const archivedSessions = state.sessions.filter((session) => session.archived);
+  const archivedKeys = archivedProjectKeys();
+  const sidebarSessions = activeSessions.filter((session) => !session.pinned);
+  const projectSessions = sidebarSessions.filter((session) => {
+    const key = projectAliasOwnerKey(session.cwd) || sessionGroupKey(session);
+    return !archivedKeys.has(key);
+  });
+  const pinnedSection = $("pinnedSection");
+  const pinnedList = $("pinnedSessionList");
+  const archivedSection = $("archivedSessionSection");
+  const archivedList = $("archivedSessionList");
+  $("sessionCount").textContent = String(projectSessions.length);
+  $("pinnedCount").textContent = String(pinned.length);
+  if (pinnedSection) pinnedSection.hidden = true;
+  if (pinnedList) pinnedList.innerHTML = "";
+  if (archivedSection) archivedSection.hidden = true;
+  if (archivedList) archivedList.innerHTML = "";
   $("sortSessionsButton")?.classList.toggle("active", state.sessionSortMode);
 
   if (!query && state.sessionSortMode) {
     state.sessionSearchActive = -1;
+    $("sessionCount").textContent = String(activeSessions.length);
     renderSessionSortMode(list);
     return;
   }
 
   if (!query) {
     state.sessionSearchActive = -1;
-    const filtered = state.sessions;
-    if (filtered.length === 0) {
-      list.innerHTML = `<div class="sidebar-empty">暂无任务</div>`;
-      return;
+    if (pinned.length && pinnedSection && pinnedList) {
+      pinnedSection.hidden = false;
+      pinnedList.innerHTML = pinned.map((session) => sessionRowHtml(session)).join("");
     }
-    const groups = new Map();
-    for (const session of filtered) {
-      const label = sessionGroupLabel(session);
-      if (!groups.has(label)) groups.set(label, []);
-      groups.get(label).push(session);
+    if (archivedSessions.length && archivedSection && archivedList) {
+      archivedSection.hidden = false;
+      $("archivedSessionCount").textContent = String(archivedSessions.length);
+      archivedList.innerHTML = archivedSessions.map((session) => sessionRowHtml(session)).join("");
+      const clearButton = $("deleteArchivedSessionsButton");
+      if (clearButton) clearButton.disabled = false;
     }
-    list.innerHTML = [...groups.entries()]
-      .map(
-        ([label, sessions]) => `
-      <div class="session-group-head">
-        <span>${label}</span>
-        <span class="section-count">${sessions.length}</span>
-      </div>
-      ${sessions.map(sessionRowHtml).join("")}
-    `,
-      )
-      .join("");
+    const projectQuery = state.projectFilter.trim();
+    const groups = filteredProjectGroups(projectGroupsForSidebar(sidebarSessions));
+    const defaultKey = workspaceGroupKey("");
+    const activeGroups = groups.filter((group) => group.key !== defaultKey && !group.archived);
+    const archivedGroups = groups.filter((group) => group.archived);
+    const defaultGroup = groups.find((group) => group.key === defaultKey);
+    const archiveSection = projectArchiveSectionHtml(archivedGroups);
+    const body = `${activeGroups.map((group) => projectGroupHtml(group)).join("")}${archiveSection}${
+      defaultGroup ? projectGroupHtml(defaultGroup) : ""
+    }`;
+    list.innerHTML = body || (projectQuery ? '<div class="sidebar-empty">没有匹配的项目</div>' : "");
     return;
   }
 
@@ -4972,9 +6372,10 @@ function renderSessions() {
   }
 
   if (state.sessionSearchActive >= results.length) state.sessionSearchActive = results.length - 1;
+  const groups = sessionSearchGroups(results);
   list.innerHTML =
     sessionSearchSummaryHtml(results.length) +
-    results.map((result, index) => sessionRowHtml(result.session, index, result)).join("");
+    groups.map((group) => sessionSearchGroupHtml(group)).join("");
 }
 
 function relativeCodePath(targetPath) {
@@ -4982,7 +6383,8 @@ function relativeCodePath(targetPath) {
 }
 
 function codeCrumbs(targetPath) {
-  const root = state.info?.repoRoot ? basename(state.info.repoRoot) : "";
+  const rootPath = state.info?.workspacePath || state.info?.repoRoot || "";
+  const root = rootPath ? basename(rootPath) : "";
   const parts = [root, ...relativeCodePath(targetPath).split("/").filter(Boolean)].filter(Boolean);
   return parts
     .map((part, index) => `<span class="${index === parts.length - 1 ? "code-crumb-current" : ""}">${escapeHtml(part)}</span>`)
@@ -5299,6 +6701,19 @@ function normalizeMessage(message) {
   return message;
 }
 
+function sameCustomMessage(left, right) {
+  if (left.role !== "custom" || right.role !== "custom") return false;
+  if (left.customType !== right.customType) return false;
+  if (left.timestamp != null || right.timestamp != null) return left.timestamp === right.timestamp;
+  return contentFingerprint(left.content) === contentFingerprint(right.content);
+}
+
+function upsertCustomMessage(message) {
+  const index = findMessageIndex((item) => sameCustomMessage(item, message));
+  if (index >= 0) state.messages[index] = message;
+  else state.messages.push(message);
+}
+
 function findMessageIndex(predicate) {
   for (let index = state.messages.length - 1; index >= 0; index -= 1) {
     if (predicate(state.messages[index])) return index;
@@ -5424,9 +6839,9 @@ function handleEvent(event) {
       refreshResources();
       break;
     case "message_start": {
-      const followLatest = isThreadNearBottom();
       const message = normalizeMessage(event.message);
-      if (!message) break;
+      if (!message || !isDisplayableMessage(message)) break;
+      const followLatest = isThreadNearBottom();
       if (message.role === "user") {
         const optimistic = findMessageIndex((item) => item._optimistic);
         if (optimistic >= 0) state.messages.splice(optimistic, 1);
@@ -5436,6 +6851,8 @@ function handleEvent(event) {
         state.liveId = `live-${Date.now()}`;
         live.id = state.liveId;
         state.messages.push(live);
+      } else if (message.role === "custom") {
+        upsertCustomMessage(message);
       } else if (message.role === "toolResult") {
         // Tool cards come from tool_execution_* events; keep the final message
         // only when get_messages restores the session later.
@@ -5446,12 +6863,12 @@ function handleEvent(event) {
     }
     case "message_update":
       updateLiveAssistant(event);
-      scheduleRender();
+      scheduleThreadRender();
       break;
     case "message_end": {
-      const followLatest = isThreadNearBottom();
       const message = normalizeMessage(event.message);
-      if (!message) break;
+      if (!message || !isDisplayableMessage(message)) break;
+      const followLatest = isThreadNearBottom();
       if (message.role === "assistant") {
         const index = state.liveId
           ? state.messages.findIndex((item) => item.id === state.liveId)
@@ -5466,6 +6883,9 @@ function handleEvent(event) {
         if (!state.messages.some((item) => item.role === "user" && item.timestamp === message.timestamp)) {
           state.messages.push(message);
         }
+      } else if (message.role === "custom") {
+        upsertCustomMessage(message);
+        invalidateMessageRender();
       }
       if (followLatest) state.scrollOnRender = true;
       scheduleRender();
@@ -5478,7 +6898,7 @@ function handleEvent(event) {
       const tool = state.tools.get(event.toolCallId);
       if (tool) {
         tool.partialResult = event.partialResult;
-        scheduleRender();
+        scheduleThreadRender();
       }
       break;
     }
@@ -5487,7 +6907,7 @@ function handleEvent(event) {
       if (tool) {
         tool.streamText = (tool.streamText || "") + String(event.delta || "");
         tool.partialResult = { content: [{ type: "text", text: tool.streamText }] };
-        scheduleRender();
+        scheduleThreadRender();
       }
       break;
     }
@@ -5535,6 +6955,19 @@ function handleEvent(event) {
   }
 }
 
+async function refreshProjects() {
+  try {
+    const registry = await window.pispider.listProjects();
+    state.projects = Array.isArray(registry?.projects) ? registry.projects : [];
+    state.hiddenProjects = Array.isArray(registry?.hiddenProjects) ? registry.hiddenProjects : [];
+    state.pinnedProjects = Array.isArray(registry?.pinnedProjects) ? registry.pinnedProjects : [];
+    state.archivedProjects = Array.isArray(registry?.archivedProjects) ? registry.archivedProjects : [];
+    scheduleRender();
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
 async function refreshSessions() {
   try {
     const [sessions, orderResponse] = await Promise.all([
@@ -5561,7 +6994,11 @@ async function refreshResources() {
     state.rules = ruleData?.rules ?? [];
     state.skills = skills ?? [];
     state.mcpServers = mcp?.servers ?? [];
+    state.mcpCatalogErrors = Array.isArray(mcp?.catalogErrors) ? mcp.catalogErrors : [];
+    state.mcpLiveStatus = null;
     state.extensions = extensionData?.extensions ?? [];
+    refreshStatusPopoverIfOpen();
+    if ($("statusPopover") && !$("statusPopover").hidden) void refreshStatusMcpLiveStatus();
     scheduleRender();
   } catch (error) {
     showToast(error.message, "error");
@@ -5587,6 +7024,8 @@ async function refreshFromAgent(attempt = 0) {
     if (generation !== agentRefreshGeneration) return;
     if (stateResponse?.success) {
       state.session = stateResponse.data;
+      const sessionCwd = typeof stateResponse.data?.cwd === "string" ? stateResponse.data.cwd : "";
+      if (sessionCwd) state.workspacePath = workspaceSelection(sessionCwd);
       state.connected = true;
       setStatus("ready", "");
       await refreshAgentOptions();
@@ -5597,9 +7036,9 @@ async function refreshFromAgent(attempt = 0) {
     const messagesResponse = await window.pispider.getMessages();
     if (generation !== agentRefreshGeneration) return;
     if (messagesResponse?.success) {
-      state.messages = (messagesResponse.data?.messages ?? [])
-        .map(normalizeMessage)
-        .filter(Boolean);
+      state.messages = filterDisplayableMessages(
+        (messagesResponse.data?.messages ?? []).map(normalizeMessage),
+      );
       state.messageDataKey = currentSessionScrollKey();
       state.liveId = null;
       if (!state.streaming) prunePersistedTools();
@@ -5651,15 +7090,85 @@ async function startAgent() {
   }
 }
 
-async function newTask() {
+async function pickWorkspace() {
+  try {
+    const selected = await window.pispider.pickWorkspace();
+    if (!selected) return;
+    await selectWorkspace(selected);
+  } catch (error) {
+    showToast(error.message || "选择工作区失败", "error");
+  }
+}
+
+async function handleWorkspaceMenuClick(event) {
+  const defaultButton = event.target.closest("[data-workspace-default]");
+  if (defaultButton) {
+    await selectWorkspace("");
+    return;
+  }
+  const restoreProjectButton = event.target.closest("[data-workspace-restore-project]");
+  if (restoreProjectButton) {
+    try {
+      await window.pispider.restoreProjects([restoreProjectButton.dataset.workspaceRestoreProject || ""]);
+      await refreshProjects();
+      showToast("已恢复项目树条目", "success");
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+    return;
+  }
+  const restoreButton = event.target.closest("[data-workspace-restore-projects]");
+  if (restoreButton) {
+    try {
+      await window.pispider.restoreProjects();
+      await refreshProjects();
+      showToast("已恢复项目树条目", "success");
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+    return;
+  }
+  const pickButton = event.target.closest("[data-workspace-pick]");
+  if (pickButton) {
+    hideComposerPopovers();
+    await pickWorkspace();
+    return;
+  }
+  const pathButton = event.target.closest("[data-workspace-path]");
+  if (pathButton) await selectWorkspace(pathButton.dataset.workspacePath || "");
+}
+
+async function selectWorkspace(workspacePath) {
+  if (state.streaming || state.shellRunning) {
+    showToast("Agent 正在工作，请先停止再切换工作区", "error");
+    return;
+  }
+  const target = String(workspacePath || "");
+  const previous = state.workspacePath;
+  state.workspacePath = target;
+  state.collapsedProjects.delete(workspaceGroupKey(target));
+  hideComposerPopovers();
+  const started = await newTask(state.workspacePath);
+  if (!started) {
+    state.workspacePath = previous;
+    return;
+  }
+  showToast(
+    workspaceSelection(target)
+      ? `已在新工作区开始：${workspaceLabel(target)}`
+      : "已在默认空间开始新任务",
+  );
+}
+
+async function newTask(workspacePath = state.workspacePath) {
   if (state.shellRunning) {
     showToast("命令正在执行，请先停止", "error");
-    return;
+    return false;
   }
   try {
     if (!state.connected) await startAgent();
     rememberScrollPosition();
-    const response = await window.pispider.newSession();
+    const response = await window.pispider.newSession(workspacePath || "");
     if (!response?.success) throw new Error(response?.error || "无法创建会话");
     state.messages = [];
     state.messageDataKey = "";
@@ -5678,8 +7187,10 @@ async function newTask() {
     scheduleRender();
     await refreshFromAgent();
     await refreshSessions();
+    return true;
   } catch (error) {
     showToast(error.message, "error");
+    return false;
   }
 }
 
@@ -5720,11 +7231,48 @@ async function toggleSessionPin(sessionPath) {
   }
 }
 
+async function toggleSessionArchive(sessionPath, archived) {
+  try {
+    await window.pispider.archiveSession(sessionPath, archived);
+    await refreshSessions();
+    showToast(archived ? "会话已归档" : "已取消归档");
+  } catch (error) {
+    showToast(error.message || "更新会话归档失败", "error");
+  }
+}
+
+async function deleteAllArchivedSessions() {
+  const archivedCount = state.sessions.filter((session) => session.archived).length;
+  if (!archivedCount) return;
+  const confirmed = await openConfirmDialog({
+    kicker: "会话",
+    title: "删除归档会话",
+    body: `将永久删除 ${archivedCount} 个归档会话的 .jsonl 文件和附件快照，无法恢复。当前打开的会话不会被删除。`,
+    confirmLabel: "永久删除",
+    danger: true,
+  });
+  if (!confirmed) return;
+  try {
+    const result = await window.pispider.deleteArchivedSessions();
+    await refreshSessions();
+    const parts = [`永久删除 ${result?.deleted || 0} 个归档会话`];
+    if (result?.missing) parts.push(`${result.missing} 个文件已不存在`);
+    if (result?.skipped) parts.push(`${result.skipped} 个当前会话已跳过`);
+    if (result?.failed) parts.push(`${result.failed} 个删除失败`);
+    showToast(parts.join("，"), result?.failed ? "error" : "success");
+  } catch (error) {
+    showToast(error.message || "删除归档会话失败", "error");
+  }
+}
+
 async function switchSession(sessionPath) {
   if (state.shellRunning) {
     showToast("命令正在执行，请先停止", "error");
     return;
   }
+  const targetSession = state.sessions.find((session) => session.path === sessionPath);
+  const wasArchived = Boolean(targetSession?.archived);
+  if (targetSession) state.collapsedProjects.delete(workspaceGroupKey(targetSession.cwd));
   try {
     if (!state.connected) await startAgent();
     rememberScrollPosition();
@@ -5741,6 +7289,11 @@ async function switchSession(sessionPath) {
     state.sessionStatsError = "";
     $("threadStatsPopover").hidden = true;
     await refreshFromAgent();
+    if (wasArchived) {
+      await window.pispider.archiveSession(sessionPath, false);
+      await refreshSessions();
+      showToast("已打开归档会话并取消归档");
+    }
   } catch (error) {
     showToast(error.message, "error");
   }
@@ -5810,15 +7363,18 @@ async function runShellCommand(text) {
 async function sendPrompt() {
   const input = $("promptInput");
   const text = input.value.trim();
-  const images = state.attachments.map((image) => ({
+  const imageAttachments = state.attachments.filter((item) => item.kind === "image");
+  const fileAttachments = state.attachments.filter((item) => item.kind === "file");
+  const images = imageAttachments.map((image) => ({
     type: "image",
     data: image.data,
     mimeType: image.mimeType,
   }));
-  if (!text && !images.length) return;
+  const promptText = Attachments.composePrompt(text, fileAttachments);
+  if (!promptText && !images.length) return;
   if (text.startsWith("!")) {
-    if (images.length) {
-      showToast("shell 命令不能附加图片", "error");
+    if (images.length || fileAttachments.length) {
+      showToast("shell 命令不能附加附件", "error");
       return;
     }
     if (state.streaming) {
@@ -5834,10 +7390,9 @@ async function sendPrompt() {
   }
   const slash = Slash ? Slash.parseSlashInput(text) : null;
   if (slash) {
-    const handled = await handleSlashCommand(slash, images);
+    const handled = await handleSlashCommand(slash, images, fileAttachments);
     if (handled) return;
   }
-  const visibleText = text || "请查看这张图片。";
 
   if (!state.connected) {
     await startAgent();
@@ -5851,6 +7406,10 @@ async function sendPrompt() {
     });
     return;
   }
+
+  const snapshottedFiles = await snapshotFileAttachments(fileAttachments);
+  if (!snapshottedFiles) return;
+  const visibleText = Attachments.composePrompt(text, snapshottedFiles) || "请查看这张图片。";
 
   const optimisticId = addOptimisticMessage(visibleText);
   hideFileSuggestions();
@@ -5889,19 +7448,22 @@ async function steerPrompt() {
   }
   const input = $("promptInput");
   const text = input.value.trim();
-  const images = state.attachments.map((image) => ({
+  const imageAttachments = state.attachments.filter((item) => item.kind === "image");
+  const fileAttachments = state.attachments.filter((item) => item.kind === "file");
+  const images = imageAttachments.map((image) => ({
     type: "image",
     data: image.data,
     mimeType: image.mimeType,
   }));
-  if (!text && !images.length) return;
+  const promptText = Attachments.composePrompt(text, fileAttachments);
+  if (!promptText && !images.length) return;
   if (text.startsWith("!")) {
     showToast("插话不能执行 shell 命令", "error");
     return;
   }
   const slash = Slash ? Slash.parseSlashInput(text) : null;
   if (slash) {
-    const handled = await handleSlashCommand(slash, images);
+    const handled = await handleSlashCommand(slash, images, fileAttachments);
     if (handled) return;
   }
   if (images.length && Array.isArray(state.session?.model?.input) && !state.session.model.input.includes("image")) {
@@ -5912,7 +7474,9 @@ async function steerPrompt() {
     });
     return;
   }
-  const visibleText = text || "请查看这张图片。";
+  const snapshottedFiles = await snapshotFileAttachments(fileAttachments);
+  if (!snapshottedFiles) return;
+  const visibleText = Attachments.composePrompt(text, snapshottedFiles) || "请查看这张图片。";
   const optimisticId = addOptimisticMessage(visibleText);
   hideFileSuggestions();
   hideCommandSuggestions();
@@ -5932,7 +7496,7 @@ async function steerPrompt() {
     scheduleRender();
   } catch (error) {
     removeOptimisticMessage(optimisticId);
-    input.value = visibleText;
+    input.value = text;
     autoResize();
     showToast(error.message, "error");
     scheduleRender();
@@ -6090,6 +7654,7 @@ function autoResize() {
 function bindEvents() {
   bindBrowser();
   window.pispider.onTheme?.((theme) => applyThemeFromMain(theme));
+  window.pispider.onDensityChanged?.((density) => applyDensityFromMain(density));
   window.pispider.onCustomTheme?.((theme) => {
     state.customTheme = theme || null;
     applyCustomTheme();
@@ -6126,10 +7691,23 @@ function bindEvents() {
     state.updateDismissedVersion = state.update?.availableVersion || "";
     $("updateBanner").hidden = true;
   });
-  $("newTaskButton").addEventListener("click", newTask);
+  $("newTaskButton").addEventListener("click", () => newTask());
   $("changesBody").addEventListener("click", handleCodeAction);
   $("refreshSessionsButton").addEventListener("click", refreshSessions);
   $("sortSessionsButton").addEventListener("click", toggleSessionSortMode);
+  $("projectFilterButton").addEventListener("click", () => toggleProjectFilter());
+  $("projectFilterInput").addEventListener("input", (event) => {
+    state.projectFilter = event.target.value;
+    if (state.sessionSortMode) state.sessionSortMode = false;
+    renderSessions();
+  });
+  $("projectFilterInput").addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      toggleProjectFilter(false);
+      event.target.blur();
+    }
+  });
   $("searchInput").addEventListener("input", (event) => {
     state.search = event.target.value;
     state.sessionSearchActive = -1;
@@ -6174,59 +7752,56 @@ function bindEvents() {
     }
   });
 
-  $("sessionList").addEventListener("click", (event) => {
-    if (event.target.closest("[data-exit-session-sort]")) {
-      event.stopPropagation();
-      state.sessionSortMode = false;
-      renderSessions();
+  $("sessionList").addEventListener("click", handleSessionListClick);
+  $("pinnedSessionList").addEventListener("click", handleSessionListClick);
+  $("archivedSessionList")?.addEventListener("click", handleSessionListClick);
+  $("deleteArchivedSessionsButton")?.addEventListener("click", () => {
+    void deleteAllArchivedSessions();
+  });
+
+  $("projectMenu").addEventListener("click", (event) => {
+    const actionButton = event.target.closest("[data-project-action]");
+    if (!actionButton || actionButton.disabled) return;
+    event.stopPropagation();
+    void handleProjectMenuAction(actionButton.dataset.projectAction || "");
+  });
+  document.addEventListener("click", (event) => {
+    if ($("projectMenu")?.hidden) return;
+    if (event.target.closest("#projectMenu") || event.target.closest("[data-project-menu]")) return;
+    closeProjectMenu();
+  });
+  $("textPromptSave").addEventListener("click", acceptTextPrompt);
+  $("textPromptCancel").addEventListener("click", closeTextPrompt);
+  $("textPromptClose").addEventListener("click", closeTextPrompt);
+  $("textPromptInput").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      acceptTextPrompt();
+    }
+  });
+  $("confirmAccept").addEventListener("click", acceptConfirmDialog);
+  $("confirmCancel").addEventListener("click", closeConfirmDialog);
+  $("confirmClose").addEventListener("click", closeConfirmDialog);
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!$("confirmDialog")?.hidden) {
+      event.preventDefault();
+      closeConfirmDialog();
       return;
     }
-    if (event.target.closest("[data-reset-session-order]")) {
-      event.stopPropagation();
-      resetSessionOrder();
+    if (!$("textPromptDialog")?.hidden) {
+      event.preventDefault();
+      closeTextPrompt();
       return;
     }
-    const sortButton = event.target.closest("[data-search-sort]");
-    if (sortButton) {
-      event.stopPropagation();
-      state.sessionSearchSort = sortButton.dataset.searchSort === "recent" ? "recent" : "relevance";
-      state.sessionSearchActive = -1;
-      scheduleSessionSearch(0);
+    if (!$("projectMenu")?.hidden) {
+      event.preventDefault();
+      closeProjectMenu();
       return;
     }
-    const pinButton = event.target.closest("[data-pin-session]");
-    if (pinButton) {
-      event.stopPropagation();
-      toggleSessionPin(pinButton.dataset.pinSession);
-      return;
-    }
-    const confirmButton = event.target.closest("[data-confirm-delete]");
-    if (confirmButton) {
-      event.stopPropagation();
-      deleteSession(confirmButton.dataset.confirmDelete);
-      return;
-    }
-    const cancelButton = event.target.closest("[data-cancel-delete]");
-    if (cancelButton) {
-      event.stopPropagation();
-      state.confirmDeleteSession = "";
-      renderSessions();
-      return;
-    }
-    const deleteButton = event.target.closest("[data-delete-session]");
-    if (deleteButton) {
-      event.stopPropagation();
-      state.confirmDeleteSession = deleteButton.dataset.deleteSession;
-      renderSessions();
-      return;
-    }
-    const button = event.target.closest("[data-session]");
-    if (button) {
-      if (state.confirmDeleteSession) {
-        state.confirmDeleteSession = "";
-        renderSessions();
-      }
-      switchSession(button.dataset.session);
+    if (!$("statusPopover")?.hidden) {
+      event.preventDefault();
+      closeStatusPopover();
     }
   });
 
@@ -6353,6 +7928,35 @@ function bindEvents() {
       $("permissionPopover").hidden = false;
     }
   });
+  $("cwdPill").addEventListener("click", (event) => {
+    event.stopPropagation();
+    const willOpen = $("workspacePopover").hidden;
+    hideComposerPopovers();
+    if (willOpen) {
+      renderWorkspacePopover();
+      $("workspacePopover").hidden = false;
+      $("cwdPill").setAttribute("aria-expanded", "true");
+    }
+  });
+  $("sidebarWorkspaceButton").addEventListener("click", (event) => {
+    event.stopPropagation();
+    const willOpen = $("sidebarWorkspacePopover").hidden;
+    hideComposerPopovers();
+    if (willOpen) {
+      renderSidebarWorkspacePopover();
+      $("sidebarWorkspacePopover").hidden = false;
+      $("sidebarWorkspaceButton").setAttribute("aria-expanded", "true");
+    }
+  });
+  $("resourcesButton").addEventListener("click", (event) => {
+    event.stopPropagation();
+    const willOpen = $("resourcesPopover").hidden;
+    hideComposerPopovers();
+    $("resourcesPopover").hidden = !willOpen;
+    $("resourcesButton").setAttribute("aria-expanded", willOpen ? "true" : "false");
+  });
+  $("workspacePopover").addEventListener("click", handleWorkspaceMenuClick);
+  $("sidebarWorkspacePopover").addEventListener("click", handleWorkspaceMenuClick);
   $("modelPopover").addEventListener("input", (event) => {
     if (event.target.id !== "modelSearchInput") return;
     state.modelFilter = event.target.value;
@@ -6427,32 +8031,11 @@ function bindEvents() {
   });
 
   $("attachButton").addEventListener("click", async () => {
-
     try {
       const paths = await window.pispider.pickFiles();
       if (!paths?.length) return;
-      const imagePattern = /\.(png|jpe?g|gif|webp|bmp)$/i;
-      const imagePaths = paths.filter((filePath) => imagePattern.test(filePath));
-      const otherPaths = paths.filter((filePath) => !imagePattern.test(filePath));
-      if (imagePaths.length) {
-        if (imagePaths.length > 4) showToast("最多附加 4 张图片", "error");
-        const selectedImages = imagePaths.slice(0, 4);
-        const images = await window.pispider.readImageFiles(selectedImages);
-        addImageAttachments(images);
-        const loadedNames = new Set((images || []).map((image) => image.name));
-        const failed = selectedImages.filter((filePath) => {
-          const name = filePath.split(/[\\/]/).pop();
-          return !loadedNames.has(name);
-        });
-        otherPaths.push(...failed);
-      }
-      if (otherPaths.length) {
-        const input = $("promptInput");
-        const suffix = otherPaths.map((filePath) => `文件：${filePath}`).join("\n");
-        input.value = `${input.value}${input.value ? "\n\n" : ""}${suffix}`;
-        autoResize();
-        input.focus();
-      }
+      await addPathAttachments(paths);
+      $("promptInput").focus();
     } catch (error) {
       showToast(error.message, "error");
     }
@@ -6465,25 +8048,45 @@ function bindEvents() {
   });
   $("promptInput").addEventListener("paste", (event) => {
     const files = Array.from(event.clipboardData?.items || [])
-      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .filter((item) => item.kind === "file")
       .map((item) => item.getAsFile())
       .filter(Boolean);
     if (!files.length) return;
     event.preventDefault();
-    addImageFiles(files);
+    addAttachmentFiles(files);
   });
   const composer = $("composer");
+  let composerDragDepth = 0;
+  const hasFileTransfer = (event) =>
+    Array.from(event.dataTransfer?.types || []).some((type) => String(type).toLowerCase() === "files");
+  const clearComposerDrag = () => {
+    composerDragDepth = 0;
+    composer.classList.remove("drag-over");
+  };
+  composer.addEventListener("dragenter", (event) => {
+    if (!hasFileTransfer(event)) return;
+    event.preventDefault();
+    composerDragDepth += 1;
+    composer.classList.add("drag-over");
+  });
   composer.addEventListener("dragover", (event) => {
-    if (Array.from(event.dataTransfer?.items || []).some((item) => item.type.startsWith("image/"))) {
-      event.preventDefault();
-    }
+    if (!hasFileTransfer(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+  });
+  composer.addEventListener("dragleave", () => {
+    composerDragDepth = Math.max(0, composerDragDepth - 1);
+    if (!composerDragDepth) composer.classList.remove("drag-over");
   });
   composer.addEventListener("drop", (event) => {
-    const files = Array.from(event.dataTransfer?.files || []).filter((file) => file.type.startsWith("image/"));
-    if (!files.length) return;
+    if (!hasFileTransfer(event)) return;
     event.preventDefault();
-    addImageFiles(files);
+    const files = Array.from(event.dataTransfer?.files || []);
+    clearComposerDrag();
+    if (files.length) addAttachmentFiles(files);
   });
+  window.addEventListener("dragend", clearComposerDrag);
+  window.addEventListener("drop", clearComposerDrag);
   $("promptInput").addEventListener("click", () => {
     updateCommandSuggestions();
     updateFileSuggestions();
@@ -6558,7 +8161,7 @@ function bindEvents() {
       hideFileSuggestions();
       hideCommandSuggestions();
     }
-    if (!event.target.closest("#modelButton, #modelPopover, #permissionButton, #permissionPopover, #queueButton, #queuePopover")) {
+    if (!event.target.closest("#modelButton, #modelPopover, #permissionButton, #permissionPopover, #cwdPill, #workspacePopover, #sidebarWorkspaceButton, #sidebarWorkspacePopover, #resourcesButton, #resourcesPopover, #queueButton, #queuePopover, #runtimePill, #statusPopover")) {
       hideComposerPopovers();
     }
     const statsPopover = $("threadStatsPopover");
@@ -6579,10 +8182,19 @@ function bindEvents() {
   $("themeButton").addEventListener("click", () => {
     applyTheme(state.theme === "dark" ? "light" : "dark");
   });
+  const runtimePill = $("runtimePill");
+  runtimePill?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    toggleStatusPopover();
+  });
+  runtimePill?.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    toggleStatusPopover();
+  });
   $("panelButton").addEventListener("click", () => setPanel(!state.panelOpen));
   $("closePanelButton").addEventListener("click", () => setPanel(false));
   $("shortcutsButton")?.addEventListener("click", openShortcuts);
-  $("shortcutsHintButton").addEventListener("click", openShortcuts);
   $("shortcutsClose").addEventListener("click", closeShortcuts);
   $("shortcutsDialog").addEventListener("click", (event) => {
     if (event.target === $("shortcutsDialog")) closeShortcuts();
@@ -6662,11 +8274,13 @@ function bindEvents() {
   document.querySelectorAll(".nav-item").forEach((button) => {
     button.addEventListener("click", () => {
       const kind = button.dataset.panel;
-      if (kind) openSecondary(kind);
+      if (kind) {
+        hideComposerPopovers();
+        openSecondary(kind);
+      }
     });
   });
 
-  $("overviewButton").addEventListener("click", () => openSecondary("project"));
   $("settingsButton").addEventListener("click", () => openSecondary("settings"));
 
   $("threadScroll").addEventListener("scroll", () => {
@@ -6923,7 +8537,7 @@ function bindEvents() {
 
   $("panelBackdrop").addEventListener("click", closePanelModal);
   $("contextPanel").addEventListener("transitionend", (event) => {
-    if (event.propertyName === "width" || event.propertyName === "flex-basis") scheduleRender();
+    if (event.propertyName === "width") scheduleRender();
   });
 
   window.pispider.onEvent(handleEvent);
@@ -6968,6 +8582,26 @@ function bindEvents() {
     refreshSessions();
     if (payload?.reason === "navigate") refreshFromAgent();
   });
+  window.pispider.onProjectsChanged?.(() => {
+    refreshProjects();
+  });
+  window.pispider.onWorkspaceChanged?.((payload) => {
+    const nextWorkspace = workspaceSelection(String(payload?.workspace || ""));
+    state.workspacePath = nextWorkspace;
+    state.changes.clear();
+    state.openCodeFile = null;
+    state.activeCodePath = null;
+    state.projectChanges = null;
+    window.pispider
+      .getInfo()
+      .then((info) => {
+        state.info = info;
+        scheduleRender();
+      })
+      .catch(() => {});
+    refreshProjectChanges();
+    refreshFromAgent();
+  });
   window.pispider.onComposerDraft?.((payload) => {
     const text = String(payload?.text || "");
     if (!text) return;
@@ -6988,6 +8622,7 @@ function bindEvents() {
     setTimeout(() => {
       refreshFromAgent();
       refreshSessions();
+      refreshResources();
     }, 350);
   });
 }
@@ -7010,8 +8645,8 @@ async function init() {
 
   try {
     state.info = await window.pispider.getInfo();
+    setDensityAppearance(state.info?.uiDensity);
     const project = "PiSpider";
-    $("projectName").textContent = project;
     $("emptyTitle").textContent = `在 ${project} 里开始`;
     scheduleRender();
   } catch (error) {
@@ -7022,6 +8657,7 @@ async function init() {
       action: () => location.reload(),
     });
   }
+  await refreshProjects();
   await refreshSessions();
   await refreshResources();
   await refreshProjectChanges();

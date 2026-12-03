@@ -25,7 +25,8 @@
       </div>
 
       <div class="titlebar-actions">
-        <span class="runtime-pill" id="runtimePill"><i></i> 连接中</span>
+        <button class="runtime-pill" id="runtimePill" type="button" aria-haspopup="true" aria-expanded="false" title="运行状态（左键或右键打开）"><i></i> 连接中</button>
+        <div class="status-popover" id="statusPopover" hidden role="dialog" aria-label="运行状态"></div>
         <button class="icon-button" id="shortcutsButton" type="button" title="键盘快捷键 (Ctrl+/)" aria-label="键盘快捷键">
           <svg viewBox="0 0 20 20" width="16" height="16" fill="none">
             <rect x="2.4" y="5" width="15.2" height="10" rx="2" stroke="currentColor" stroke-width="1.2"/>
@@ -50,96 +51,140 @@
     <div class="app-body" id="appBody">
       <aside class="sidebar">
         <div class="sidebar-top">
-          <button class="new-task" id="newTaskButton" type="button">
+          <div class="sidebar-brand-wrap">
+            <div class="sidebar-brand-row">
+              <button class="sidebar-brand" id="sidebarWorkspaceButton" type="button" title="切换工作区" aria-expanded="false">
+                <span class="sidebar-brand-name" id="sidebarWorkspaceName">默认空间</span>
+                <span class="sidebar-brand-chevron" aria-hidden="true">
+                  <svg viewBox="0 0 10 10" width="9" height="9" fill="none">
+                    <path d="m2.5 4 2.5 2.5L7.5 4" stroke="currentColor" stroke-width="1.2"/>
+                  </svg>
+                </span>
+              </button>
+              <button class="mini-button" id="resourcesButton" type="button" title="资源" aria-label="资源" aria-expanded="false">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                  <path d="M3.5 3.5h3.2v3.2h-3.2zM9.3 3.5h3.2v3.2h-3.2zM3.5 9.3h3.2v3.2h-3.2zM9.3 9.3h3.2v3.2h-3.2z" stroke="currentColor" stroke-width="1.1"/>
+                </svg>
+              </button>
+            </div>
+            <div class="sidebar-workspace-popover" id="sidebarWorkspacePopover" hidden></div>
+            <div class="sidebar-resource-popover" id="resourcesPopover" hidden>
+              <div class="popover-heading">资源</div>
+              <nav class="sidebar-nav" aria-label="资源">
+                <button class="nav-item" data-panel="project" type="button">
+                  <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
+                    <path d="M3 6.2 9 3l6 3.2v5.6L9 15l-6-3.2V6.2Z" stroke="currentColor" stroke-width="1.2"/>
+                    <path d="M3 6.2 9 9.4l6-3.2M9 9.4V15" stroke="currentColor" stroke-width="1.2"/>
+                  </svg>
+                  <span>项目</span>
+                </button>
+                <button class="nav-item" data-panel="rules" type="button">
+                  <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
+                    <path d="M4 3.5h10v11H4z" stroke="currentColor" stroke-width="1.2"/>
+                    <path d="M6.4 6.5h5.2M6.4 9.2h5.2M6.4 11.8h3.2" stroke="currentColor" stroke-width="1.1"/>
+                  </svg>
+                  <span>规则</span>
+                  <span class="nav-count" id="ruleCount">0</span>
+                </button>
+                <button class="nav-item" data-panel="skills" type="button">
+                  <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
+                    <path d="M9 2.8 10.7 6l3.5.5-2.5 2.5.6 3.6-3.3-1.7-3.3 1.7.6-3.6L3.8 6.5 7.3 6 9 2.8Z" stroke="currentColor" stroke-width="1.1"/>
+                  </svg>
+                  <span>技能</span>
+                  <span class="nav-count" id="skillCount">0</span>
+                </button>
+                <button class="nav-item" data-panel="mcp" type="button">
+                  <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
+                    <path d="M4 4h4v4H4zM10 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4z" stroke="currentColor" stroke-width="1.1"/>
+                  </svg>
+                  <span>MCP</span>
+                  <span class="nav-count" id="mcpCount">0</span>
+                </button>
+                <button class="nav-item" data-panel="extensions" type="button">
+                  <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
+                    <path d="M5 3.5h3v2a1 1 0 0 0 2 0v-2h3v3h2a1 1 0 0 1 0 2h-2v3h-3v-2a1 1 0 0 0-2 0v2H5v-3H3a1 1 0 0 1 0-2h2v-3Z" stroke="currentColor" stroke-width="1.1"/>
+                  </svg>
+                  <span>扩展</span>
+                  <span class="nav-count" id="extensionCount">0</span>
+                </button>
+                <button class="nav-item nav-item-wide" data-panel="status" type="button">
+                  <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
+                    <circle cx="9" cy="9" r="5.4" stroke="currentColor" stroke-width="1.1"/>
+                    <path d="M9 8.2v3.8M9 5.7h.01" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+                  </svg>
+                  <span>状态</span>
+                </button>
+              </nav>
+            </div>
+          </div>
+          <button class="new-task" id="newTaskButton" type="button" title="新建任务 (Ctrl+N)">
             <span class="new-task-icon">
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
                 <path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.4"/>
               </svg>
             </span>
             <span>新建任务</span>
-            <kbd>Ctrl N</kbd>
           </button>
-          <label class="search-box">
+          <label class="search-box" title="搜索任务或消息 (/)">
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
               <circle cx="7" cy="7" r="4.2" stroke="currentColor" stroke-width="1.2"/>
               <path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.2"/>
             </svg>
             <input id="searchInput" type="search" placeholder="搜索任务或消息" autocomplete="off" />
-            <kbd>/</kbd>
           </label>
         </div>
 
-        <section class="sidebar-section">
-          <div class="sidebar-section-head"><span>项目</span></div>
-          <button class="project-row" id="overviewButton" type="button">
-            <span class="project-icon">
-              <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
-                <path d="M3 6.2 9 3l6 3.2v5.6L9 15l-6-3.2V6.2Z" stroke="currentColor" stroke-width="1.2"/>
-                <path d="M3 6.2 9 9.4l6-3.2M9 9.4V15" stroke="currentColor" stroke-width="1.2"/>
-              </svg>
-            </span>
-            <span class="project-name" id="projectName">PiSpider</span>
-            <span class="project-badge">本地</span>
-          </button>
-        </section>
-
-        <section class="sidebar-section">
-          <div class="sidebar-section-head"><span>资源</span></div>
-          <nav class="sidebar-nav" aria-label="资源">
-            <button class="nav-item" data-panel="rules" type="button">
-              <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
-                <path d="M4 3.5h10v11H4z" stroke="currentColor" stroke-width="1.2"/>
-                <path d="M6.4 6.5h5.2M6.4 9.2h5.2M6.4 11.8h3.2" stroke="currentColor" stroke-width="1.1"/>
-              </svg>
-              <span>规则</span>
-              <span class="nav-count" id="ruleCount">0</span>
-            </button>
-            <button class="nav-item" data-panel="skills" type="button">
-              <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
-                <path d="M9 2.8 10.7 6l3.5.5-2.5 2.5.6 3.6-3.3-1.7-3.3 1.7.6-3.6L3.8 6.5 7.3 6 9 2.8Z" stroke="currentColor" stroke-width="1.1"/>
-              </svg>
-              <span>技能</span>
-              <span class="nav-count" id="skillCount">0</span>
-            </button>
-            <button class="nav-item" data-panel="mcp" type="button">
-              <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
-                <path d="M4 4h4v4H4zM10 4h4v4h-4zM4 10h4v4H4zM10 10h4v4h-4z" stroke="currentColor" stroke-width="1.1"/>
-              </svg>
-              <span>MCP</span>
-              <span class="nav-count" id="mcpCount">0</span>
-            </button>
-            <button class="nav-item" data-panel="extensions" type="button">
-              <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
-                <path d="M5 3.5h3v2a1 1 0 0 0 2 0v-2h3v3h2a1 1 0 0 1 0 2h-2v3h-3v-2a1 1 0 0 0-2 0v2H5v-3H3a1 1 0 0 1 0-2h2v-3Z" stroke="currentColor" stroke-width="1.1"/>
-              </svg>
-              <span>扩展</span>
-              <span class="nav-count" id="extensionCount">0</span>
-            </button>
-            <button class="nav-item nav-item-wide" data-panel="status" type="button">
-              <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
-                <circle cx="9" cy="9" r="5.4" stroke="currentColor" stroke-width="1.1"/>
-                <path d="M9 8.2v3.8M9 5.7h.01" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-              </svg>
-              <span>状态</span>
-            </button>
-          </nav>
-        </section>
-
-        <section class="sidebar-section tasks-section">
+        <section class="sidebar-section pinned-section" id="pinnedSection" hidden>
           <div class="sidebar-section-head">
-            <span>最近</span>
-            <span class="section-count" id="sessionCount">0</span>
-            <button class="mini-button" id="sortSessionsButton" type="button" title="排序任务" aria-label="排序任务">
+            <span>置顶</span>
+            <span class="section-count" id="pinnedCount">0</span>
+          </div>
+          <div class="session-list pinned-session-list" id="pinnedSessionList"></div>
+        </section>
+
+        <section class="sidebar-section archived-session-section" id="archivedSessionSection" hidden>
+          <div class="sidebar-section-head">
+            <span>已归档会话</span>
+            <span class="section-actions">
+              <span class="section-count" id="archivedSessionCount">0</span>
+              <button class="archive-clear-button" id="deleteArchivedSessionsButton" type="button" title="永久删除全部归档会话（当前会话除外）">全部删除</button>
+            </span>
+          </div>
+          <div class="session-list archived-session-list" id="archivedSessionList"></div>
+        </section>
+
+        <section class="sidebar-section tasks-section projects-section">
+          <div class="sidebar-section-head">
+            <span>项目</span>
+            <span class="section-actions">
+              <span class="section-count" id="sessionCount">0</span>
+              <button class="mini-button" id="projectFilterButton" type="button" title="筛选项目" aria-label="筛选项目" aria-expanded="false">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                  <circle cx="7" cy="7" r="4.2" stroke="currentColor" stroke-width="1.2"/>
+                  <path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.2"/>
+                </svg>
+              </button>
+              <button class="mini-button" id="sortSessionsButton" type="button" title="排序任务" aria-label="排序任务">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                  <path d="M4.5 3v8.5M2.5 5.5L4.5 3l2 2.5M11.5 13V4.5M9.5 10.5l2 2.5 2-2.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+              <button class="mini-button" id="refreshSessionsButton" type="button" title="刷新任务" aria-label="刷新任务">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
+                  <path d="M13 8a5 5 0 1 1-1.5-3.6" stroke="currentColor" stroke-width="1.2"/>
+                  <path d="M13 3.5v3h-3" stroke="currentColor" stroke-width="1.2"/>
+                </svg>
+              </button>
+            </span>
+          </div>
+          <div class="project-filter-row" id="projectFilterRow" hidden>
+            <label class="search-box project-filter-box">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-                <path d="M4.5 3v8.5M2.5 5.5L4.5 3l2 2.5M11.5 13V4.5M9.5 10.5l2 2.5 2-2.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+                <circle cx="7" cy="7" r="4.2" stroke="currentColor" stroke-width="1.2"/>
+                <path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.2"/>
               </svg>
-            </button>
-            <button class="mini-button" id="refreshSessionsButton" type="button" title="刷新任务" aria-label="刷新任务">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
-                <path d="M13 8a5 5 0 1 1-1.5-3.6" stroke="currentColor" stroke-width="1.2"/>
-                <path d="M13 3.5v3h-3" stroke="currentColor" stroke-width="1.2"/>
-              </svg>
-            </button>
+              <input id="projectFilterInput" type="search" placeholder="按项目名或路径筛选" autocomplete="off" />
+            </label>
           </div>
           <div class="session-list" id="sessionList">
             <div class="sidebar-empty">暂无任务</div>
@@ -248,6 +293,7 @@
             <div class="file-suggestions" id="fileSuggestions" hidden></div>
             <div class="command-suggestions" id="commandSuggestions" hidden></div>
             <div class="composer-popover" id="permissionPopover" hidden></div>
+            <div class="composer-popover" id="workspacePopover" hidden></div>
             <div class="composer-popover composer-popover-right" id="modelPopover" hidden></div>
             <div class="composer-popover composer-popover-right" id="threadStatsPopover" hidden></div>
             <div class="composer-popover queue-popover" id="queuePopover" hidden>
@@ -275,12 +321,15 @@
                     <path d="M10.8 5.2 6.3 9.7a2.1 2.1 0 0 0 3 3l5.3-5.3a3.4 3.4 0 0 0-4.8-4.8L4.2 7.9a5 5 0 1 0 7.1 7.1l4.1-4.1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
                   </svg>
                 </button>
-                <span class="context-pill" id="cwdPill">
+                <button class="context-pill context-pill-button" id="cwdPill" type="button" title="切换工作区" aria-expanded="false">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
                     <path d="M2.5 5.2h4l1.1 1.3h5.9v6H2.5v-7.3Z" stroke="currentColor" stroke-width="1.1"/>
                   </svg>
-                  <span id="cwdLabel">项目</span>
-                </span>
+                  <span id="cwdLabel">默认空间</span>
+                  <svg class="composer-chevron" viewBox="0 0 10 10" width="9" height="9" fill="none">
+                    <path d="m2.5 4 2.5 2.5L7.5 4" stroke="currentColor" stroke-width="1.2"/>
+                  </svg>
+                </button>
                 <button class="composer-select" id="permissionButton" type="button" title="当前会话工具权限">
                   <svg viewBox="0 0 16 16" width="13" height="13" fill="none">
                     <path d="M8 2.1 13 4v4.1c0 3-2 4.9-5 5.8-3-.9-5-2.8-5-5.8V4l5-1.9Z" stroke="currentColor" stroke-width="1.1"/>
@@ -316,11 +365,9 @@
             </div>
           </div>
           <div class="composer-hint">
-            <span>Enter 发送 · Shift+Enter 换行 · Ctrl+B 工作区 · Ctrl+G 外部编辑</span>
             <span class="composer-hint-actions">
               <span id="streamingHint"></span>
               <button class="hint-button" id="commandPaletteHintButton" type="button" title="命令面板 (Ctrl+Shift+P)">命令</button>
-              <button class="hint-button" id="shortcutsHintButton" type="button">快捷键</button>
               <button class="hint-button" id="queueButton" type="button" hidden aria-expanded="false">0 条排队</button>
               <button class="hint-button" id="clearQueueButton" type="button" hidden>清空排队</button>
             </span>
@@ -528,9 +575,61 @@
       </section>
     </div>
 
+    <div class="project-menu" id="projectMenu" hidden></div>
+
+    <div class="shortcuts-dialog" id="textPromptDialog" hidden>
+      <section class="shortcuts-card text-prompt-card" role="dialog" aria-modal="true" aria-labelledby="textPromptTitle">
+        <div class="shortcuts-head">
+          <div>
+            <div class="shortcuts-kicker">项目</div>
+            <h2 id="textPromptTitle">重命名项目</h2>
+          </div>
+          <button class="extension-close" id="textPromptClose" type="button" aria-label="取消">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+              <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.2"/>
+            </svg>
+          </button>
+        </div>
+        <div class="text-prompt-body">
+          <label class="text-prompt-label" id="textPromptLabel" for="textPromptInput">项目名称</label>
+          <input class="text-prompt-input" id="textPromptInput" type="text" autocomplete="off" spellcheck="false" />
+          <div class="text-prompt-actions">
+            <button class="text-prompt-button" id="textPromptCancel" type="button">取消</button>
+            <button class="text-prompt-button primary" id="textPromptSave" type="button">保存</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="shortcuts-dialog" id="confirmDialog" hidden>
+      <section class="shortcuts-card text-prompt-card" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+        <div class="shortcuts-head">
+          <div>
+            <div class="shortcuts-kicker" id="confirmKicker">确认</div>
+            <h2 id="confirmTitle">确认操作</h2>
+          </div>
+          <button class="extension-close" id="confirmClose" type="button" aria-label="取消">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+              <path d="m4.5 4.5 7 7M11.5 4.5l-7 7" stroke="currentColor" stroke-width="1.2"/>
+            </svg>
+          </button>
+        </div>
+        <div class="text-prompt-body">
+          <p class="text-prompt-copy" id="confirmBody"></p>
+          <div class="text-prompt-actions">
+            <button class="text-prompt-button" id="confirmCancel" type="button">取消</button>
+            <button class="text-prompt-button primary danger" id="confirmAccept" type="button">确认</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <script src="./theme.js"></script>
     <script src="./slash-commands.js"></script>
+    <script src="./attachment-helpers.js"></script>
+    <script src="./message-visibility.js"></script>
+    <script src="./workspace.js"></script>
     <script src="./app.js"></script>
   </body>
 </html>

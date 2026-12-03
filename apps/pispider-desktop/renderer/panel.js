@@ -11,6 +11,7 @@ const API = window.pispider;
 const params = new URLSearchParams(window.location.search);
 const kind = params.get("kind") || "rules";
 const initialTheme = params.get("theme") === "dark" ? "dark" : "light";
+const initialDensity = params.get("density") === "compact" ? "compact" : "comfortable";
 let customTheme = null;
 
 function applyPanelTheme(theme) {
@@ -19,7 +20,12 @@ function applyPanelTheme(theme) {
   window.PiSpiderTheme?.apply(customTheme, nextTheme);
 }
 
+function applyPanelDensity(density) {
+  document.documentElement.dataset.density = density === "compact" ? "compact" : "comfortable";
+}
+
 applyPanelTheme(initialTheme);
+applyPanelDensity(initialDensity);
 API.onTheme((theme) => {
   applyPanelTheme(theme);
 });
@@ -49,6 +55,14 @@ API.onResourcesChanged((payload) => {
     else renderSettings().catch((error) => showMessage(error.message, true));
   }
 });
+API.onWorkspaceChanged(() => {
+  if (["project", "settings", "extensions", "mcp", "rules", "skills", "status"].includes(kind)) {
+    load().catch((error) => showMessage(error.message, true));
+  }
+});
+API.onProjectsChanged(() => {
+  if (kind === "project") load().catch((error) => showMessage(error.message, true));
+});
 API.onOAuthEvent((payload) => {
   if (kind !== "settings" || !oauthDialogState) return;
   handleOAuthEvent(payload).catch((error) => {
@@ -64,7 +78,7 @@ const PANEL_META = {
   extensions: { title: "扩展", directory: "extensionsDir" },
   status: { title: "状态", directory: "home" },
   settings: { title: "设置", directory: "home" },
-  project: { title: "项目", directory: "repoRoot" },
+  project: { title: "项目", directory: "workspacePath" },
   session: { title: "会话", directory: "sessionDir" },
 };
 
@@ -2525,11 +2539,15 @@ async function openPromptPreview() {
   }
 }
 
-function trustFormHtml(mode) {
+function trustFormHtml(trust) {
+  const mode = trust?.mode === "trust" ? "trust" : "ask";
   const trusted = mode === "trust";
+  const workspace = String(trust?.workspace || "").trim();
+  const workspaceName = workspace.split(/[\\/]/).filter(Boolean).pop() || "当前工作区";
   return `
     <section class="settings-card workspace-card">
       <div class="settings-section-head">项目信任</div>
+      <div class="settings-section-sub">${escapeHtml(workspaceName)}<span class="settings-path">${escapeHtml(workspace)}</span></div>
       <div class="model-grid">
         <label class="model-field model-field-wide">
           <span>项目资源</span>
@@ -2539,7 +2557,7 @@ function trustFormHtml(mode) {
           </select>
         </label>
       </div>
-      <div class="model-hint">信任后会加载当前工作区的 .pi 设置、扩展、MCP 和 Skill；下一次重载 Agent 生效。</div>
+      <div class="model-hint">按工作区保存。信任后只加载该工作区的 .pi 设置、扩展、MCP 和 Skill；切换到其他工作区会单独判断。</div>
     </section>
   `;
 }
@@ -2549,7 +2567,7 @@ function bindTrustForm() {
   if (!select) return;
   select.addEventListener("change", async () => {
     try {
-      await API.setProjectTrust(select.value);
+      await API.setProjectTrust(select.value, runtimeInfo?.workspacePath);
       showMessage("项目信任已保存，重载 Agent 后生效");
     } catch (error) {
       showMessage(error.message, true);
@@ -2606,6 +2624,48 @@ function themeSettingsCardHtml(theme) {
   return window.PiSpiderThemeCard.html(theme);
 }
 
+function densitySettingsCardHtml(density) {
+  const current = density === "compact" ? "compact" : "comfortable";
+  const option = (value, title, detail) =>
+    `<button class="density-option${current === value ? " active" : ""}" type="button" data-density-option="${value}" aria-pressed="${
+      current === value
+    }"><span class="density-option-title">${title}</span><span class="density-option-detail">${detail}</span></button>`;
+  return `<section class="settings-card density-card">
+    <div class="settings-section-head">界面密度</div>
+    <div class="model-hint">紧凑密度收紧会话列表、消息间距和设置卡片留白；不影响缩放比例。</div>
+    <div class="density-options" role="group" aria-label="界面密度">
+      ${option("comfortable", "舒适", "更宽松的行距与留白")}
+      ${option("compact", "紧凑", "同屏显示更多内容")}
+    </div>
+  </section>`;
+}
+
+function syncDensitySettings(density) {
+  const current = density === "compact" ? "compact" : "comfortable";
+  document.querySelectorAll("[data-density-option]").forEach((button) => {
+    const active = button.dataset.densityOption === current;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+}
+
+function bindDensitySettings() {
+  document.querySelectorAll("[data-density-option]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const density = button.dataset.densityOption === "compact" ? "compact" : "comfortable";
+      try {
+        const response = await API.setDensity(density);
+        const applied = response?.density || density;
+        applyPanelDensity(applied);
+        syncDensitySettings(applied);
+        showMessage(applied === "compact" ? "已切换为紧凑密度" : "已切换为舒适密度");
+      } catch (error) {
+        showMessage(error.message, true);
+      }
+    });
+  });
+}
+
 function bindThemeSettings() {
   $("importThemeButton")?.addEventListener("click", async () => {
     try {
@@ -2632,6 +2692,7 @@ function bindThemeSettings() {
 
 function advancedSettingsCardHtml(advanced, settingsPath) {
   const transport = advanced?.transport || "auto";
+  const shareDestination = advanced?.shareDestination || "auto";
   const compaction = advanced?.compaction || {};
   const enabled = compaction.enabled !== false;
   const reserveTokens = compaction.reserveTokens ?? 16384;
@@ -2642,6 +2703,11 @@ function advancedSettingsCardHtml(advanced, settingsPath) {
     { value: "sse", label: "SSE" },
     { value: "websocket", label: "WebSocket" },
     { value: "websocket-cached", label: "WebSocket（缓存）" },
+  ];
+  const shareDestinationOptions = [
+    { value: "auto", label: "自动（桌面回退 Gist）" },
+    { value: "gist", label: "GitHub 私有 Gist" },
+    { value: "radius", label: "Radius artifact（桌面未接）" },
   ];
   return `
     <section class="settings-card advanced-card">
@@ -2670,7 +2736,19 @@ function advancedSettingsCardHtml(advanced, settingsPath) {
             advanced?.shellPath || "",
           )}" placeholder="留空使用自动探测" autocomplete="off" spellcheck="false" />
         </label>
+        <label class="model-field model-field-wide">
+          <span>会话分享目的地</span>
+          <select id="advancedShareDestination">
+            ${shareDestinationOptions
+              .map(
+                (option) =>
+                  `<option value="${option.value}" ${shareDestination === option.value ? "selected" : ""}>${option.label}</option>`,
+              )
+              .join("")}
+          </select>
+        </label>
       </div>
+      <div class="model-hint">分享目的地写入 settings.json 的 sessionShareDestination。桌面当前只实现 GitHub 私有 Gist：“自动”同样回退 Gist；选择 Radius 后 /share 会提示尚未接入，不会静默改走 Gist。</div>
       <div class="advanced-subhead">默认工具</div>
       <textarea id="advancedDefaultTools" class="model-input advanced-tools-input" rows="4" placeholder="每行一个工具名称，例如 read、grep" spellcheck="false">${escapeHtml(
         tools,
@@ -2737,6 +2815,7 @@ function bindAdvancedSettings() {
         .split(/\r?\n/u)
         .map((line) => line.trim())
         .filter(Boolean),
+      shareDestination: $("advancedShareDestination")?.value || "auto",
       compaction: {
         enabled: $("advancedCompactionEnabled")?.value !== "false",
         reserveTokens,
@@ -3023,9 +3102,10 @@ async function renderSettings() {
   let workspaceConfig;
   let prompts = [];
   let promptTemplates = { templates: [], dirs: {} };
-  let projectTrust = { mode: "ask" };
+  let projectTrust = { mode: "ask", workspace: runtimeInfo?.workspacePath || "" };
   let advancedSettings = null;
   let themeState = null;
+  let densityState = "comfortable";
   try {
     state = await API.getModelConfig();
     modelConfigState = state;
@@ -3050,7 +3130,7 @@ async function renderSettings() {
     showMessage(error.message, true);
   }
   try {
-    projectTrust = await API.getProjectTrust();
+    projectTrust = await API.getProjectTrust(runtimeInfo?.workspacePath);
   } catch (error) {
     showMessage(error.message, true);
   }
@@ -3064,13 +3144,19 @@ async function renderSettings() {
   } catch (error) {
     showMessage(error.message, true);
   }
+  try {
+    densityState = (await API.getDensity())?.density || "comfortable";
+  } catch (error) {
+    showMessage(error.message, true);
+  }
   const form = modelFormHtml(state);
   const workspaceForm = workspaceFormHtml(workspaceConfig);
-  const trustForm = trustFormHtml(projectTrust.mode);
+  const trustForm = trustFormHtml(projectTrust);
   const advancedSettingsPath =
     advancedSettings?.settingsPath || (runtimeInfo?.agentDir ? `${runtimeInfo.agentDir}\\settings.json` : "");
   const advancedForm = advancedSettingsCardHtml(advancedSettings, advancedSettingsPath);
   const themeForm = themeSettingsCardHtml(themeState?.customTheme);
+  const densityForm = densitySettingsCardHtml(densityState);
   const promptForm = promptConfigHtml(prompts);
   const promptTemplatesForm = promptTemplatesHtml(promptTemplates);
   const rows = [
@@ -3090,11 +3176,12 @@ async function renderSettings() {
     { label: "会话目录", value: runtimeInfo.sessionDir, open: true },
   ];
   const settingsHero = settingsHeroHtml(state, workspaceConfig, projectTrust);
-  $("panelBody").innerHTML = `<div class="settings-page panel-page">${settingsHero}${form}<div class="settings-duo">${workspaceForm}${trustForm}</div>${themeForm}${advancedForm}${promptForm}${promptTemplatesForm}<section class="settings-paths-card"><div class="settings-section-head">文件与目录</div><div class="setting-card settings-paths">${settingRowsHtml(rows)}</div></section></div>`;
+  $("panelBody").innerHTML = `<div class="settings-page panel-page">${settingsHero}${form}<div class="settings-duo">${workspaceForm}${trustForm}</div>${themeForm}${densityForm}${advancedForm}${promptForm}${promptTemplatesForm}<section class="settings-paths-card"><div class="settings-section-head">文件与目录</div><div class="setting-card settings-paths">${settingRowsHtml(rows)}</div></section></div>`;
   bindOpenButtons();
   bindWorkspaceForm(workspaceConfig);
   bindTrustForm();
   bindThemeSettings();
+  bindDensitySettings();
   bindAdvancedSettings();
   bindModelForm(state);
   bindPromptActions(prompts);
@@ -3103,7 +3190,8 @@ async function renderSettings() {
 
 
 function renderProject() {
-  const projectName = String(runtimeInfo?.repoRoot || "")
+  const workspacePath = String(runtimeInfo?.workspacePath || "");
+  const projectName = workspacePath
     .split(/[\\/]/)
     .filter(Boolean)
     .pop() || "当前项目";
@@ -3122,7 +3210,10 @@ function renderProject() {
   $("panelBody").innerHTML = `<div class="panel-page">${projectHero}${projectMetrics}${panelCardHtml(
     "路径",
     settingRowsHtml([
-      { label: "工作区", value: runtimeInfo?.repoRoot || "—", open: true },
+      { label: "工作区", value: workspacePath || "—", open: true },
+      { label: "项目设置", value: runtimeInfo?.projectSettingsPath || "—", open: true },
+      { label: "项目 MCP", value: runtimeInfo?.projectMcpPath || "—", open: true },
+      { label: "项目扩展", value: runtimeInfo?.projectExtensionsDir || "—", open: true },
       { label: "配置文件", value: runtimeInfo?.configPath || "—", open: true },
       { label: "Agent 目录", value: runtimeInfo?.agentDir || "—", open: true },
     ]),
@@ -3173,9 +3264,9 @@ function diagnosticsRowsHtml(diagnostics) {
     `项目 ${diagnostics.trust === "trust" ? "已信任" : "未信任"}`,
   ].join(" · ");
   const permissionLabels = { full: "全部允许", readonly: "只读", none: "禁用工具" };
-  const permissionText = `${diagnostics.permission?.scope === "session" ? "当前会话" : "项目默认"} · ${
-    permissionLabels[diagnostics.permission?.mode] || diagnostics.permission?.mode || "—"
-  }`;
+  const permissionMode = diagnostics.permission?.mode;
+  const permissionLabel = permissionLabels[permissionMode] || permissionMode || "—";
+  const permissionText = `${diagnostics.permission?.scope === "session" ? "当前会话" : "项目默认"} · ${permissionLabel}`;
   const rows = [
     {
       label: "运行时",
@@ -3302,7 +3393,9 @@ async function renderStatus() {
     ? `${session.model.provider || "unknown"} / ${modelDisplayName(session.model)}`
     : "未配置模型";
   const thinkingText = THINKING_LABELS[session?.thinkingLevel] || session?.thinkingLevel || "—";
-  const permissionText = `${permission?.scope === "session" ? "当前会话" : "项目默认"} · ${permissionLabels[permission?.mode] || permission?.mode || "—"}`;
+  const permissionText = `${permission?.scope === "session" ? "当前会话" : "项目默认"} · ${
+    permissionLabels[permission?.mode] || permission?.mode || "—"
+  }`;
   const trustText = trust?.mode === "trust" ? "已信任，加载项目资源" : "不加载项目资源";
   const sessionLabel = currentSession?.name || session?.sessionName || currentSession?.preview || (session?.sessionId ? `未命名 · ${session.sessionId.slice(0, 8)}` : "尚未创建");
   const taskRows = task
@@ -3462,7 +3555,7 @@ function sessionControlsHtml(session, autoRetryEnabled) {
         <button class="text-button" id="treeSessionButton" type="button">会话树</button>
         <button class="text-button" id="exportSessionButton" type="button">导出 HTML</button>
         <button class="text-button" id="exportSessionJsonlButton" type="button">导出 JSONL</button>
-        <button class="text-button" id="shareSessionButton" type="button">分享到 Gist</button>
+        <button class="text-button" id="shareSessionButton" type="button">分享会话</button>
         <button class="text-button" id="resetTaskButton" type="button">重置任务</button>
         <button class="text-button" id="abortRetryButton" type="button">中止重试</button>
       </div>
@@ -3542,9 +3635,12 @@ function bindTreeActions() {
   document.querySelectorAll("[data-tree-navigate]").forEach((button) => {
     button.addEventListener("click", async () => {
       if (!window.confirm("切换到这个节点继续？当前分支不会被删除，原会话仍保留。")) return;
+      const summarize = window.confirm(
+        "是否先让 Pi 摘要即将放弃的旧分支？\n\n确定：生成摘要后再切换；取消：直接切换，不生成摘要。",
+      );
       button.disabled = true;
       try {
-        const response = await API.navigateSessionTree(button.dataset.treeNavigate);
+        const response = await API.navigateSessionTree(button.dataset.treeNavigate, { summarize });
         if (!response?.success) throw new Error(response?.error || "切换节点失败");
         if (response.data?.cancelled) {
           showMessage("扩展取消了这次切换");
@@ -3554,9 +3650,11 @@ function bindTreeActions() {
         $("ruleDialog").close();
         await load();
         showMessage(
-          response.data?.editorText
-            ? "已切换到此节点；输入框为空时会恢复该节点原消息"
-            : "已切换到此节点，原分支仍保留",
+          summarize
+            ? "已切换到此节点，并摘要了旧分支"
+            : response.data?.editorText
+              ? "已切换到此节点；输入框为空时会恢复该节点原消息"
+              : "已切换到此节点，原分支仍保留",
         );
       } catch (error) {
         showMessage(agentErrorMessage(error.message, "切换节点失败"), true);
@@ -3703,10 +3801,10 @@ function openShareDialog() {
   shareDialogState = { mode: "confirm", data: null };
   $("shareDialogTitle").textContent = "分享会话";
   $("shareDialogBody").innerHTML = `
-    <p class="dialog-copy">会导出当前会话的 HTML，并调用本机 <code>gh</code> 创建一个私有 Gist。会话内容会上传到 GitHub，请确认当前会话不含敏感信息。</p>
-    <p class="dialog-copy">需要安装 <code>gh</code> 并先执行 <code>gh auth login</code>；也可以在设置 <code>PISPIDER_GH_BIN</code> 指定可执行文件路径。</p>
+    <p class="dialog-copy">会导出当前会话的 HTML，并按设置中的分享目的地创建分享。桌面当前支持 GitHub 私有 Gist；“自动”也会回退到 Gist。会话内容会上传到 GitHub，请确认当前会话不含敏感信息。</p>
+    <p class="dialog-copy">如果分享目的地被设为 Radius，桌面会提示尚未接入，不会静默改走 Gist。创建 Gist 需要安装 <code>gh</code> 并先执行 <code>gh auth login</code>；也可以用 <code>PISPIDER_GH_BIN</code> 指定可执行文件路径。</p>
   `;
-  $("shareDialogSubmit").textContent = "创建私有 Gist";
+  $("shareDialogSubmit").textContent = "开始分享";
   $("shareDialogSubmit").disabled = false;
   $("shareDialogCancel").hidden = false;
   setShareDialogMessage("");
@@ -3725,13 +3823,15 @@ async function submitShareDialog(event) {
   shareDialogState.mode = "busy";
   const submit = $("shareDialogSubmit");
   submit.disabled = true;
-  submit.textContent = "创建中...";
-  setShareDialogMessage("正在导出当前会话并创建私有 Gist...", false);
+  submit.textContent = "导出中...";
+  setShareDialogMessage("正在导出当前会话并按设置上传...", false);
   try {
     const response = await API.shareSession();
     if (!response?.success) throw new Error(agentErrorMessage(response?.error, "分享失败"));
     const data = response.data || {};
-    if (!data.viewerUrl || !data.gistUrl) throw new Error("没有拿到完整的分享链接");
+    if (data.transport !== "gist" || !data.viewerUrl || !data.gistUrl) {
+      throw new Error("没有拿到完整的 Gist 分享链接");
+    }
     shareDialogState = { mode: "result", data };
     $("shareDialogTitle").textContent = "分享成功";
     $("shareDialogBody").innerHTML = shareDialogBodyHtml(data);
@@ -3742,7 +3842,7 @@ async function submitShareDialog(event) {
   } catch (error) {
     shareDialogState.mode = "confirm";
     submit.disabled = false;
-    submit.textContent = "创建私有 Gist";
+    submit.textContent = "开始分享";
     setShareDialogMessage(agentErrorMessage(error.message, "分享失败"), true);
   }
 }
@@ -3934,7 +4034,7 @@ async function load() {
   $("checkMcpButton").hidden = kind !== "mcp";
   $("openDirButton").hidden = false;
   try {
-    if (!runtimeInfo) runtimeInfo = await API.getInfo();
+    runtimeInfo = await API.getInfo();
 
     if (kind === "rules") {
       $("refreshButton").hidden = false;
@@ -4062,5 +4162,9 @@ bindStaticEvents();
 API.onEvent((event) => {
   if (event?.type === "mcp_status_changed" && event.status) updateMcpLiveStatus(event.status);
   if (event?.type === "mcp_tool_runtime_changed") updateMcpToolRuntime(event);
+});
+API.onDensityChanged?.((density) => {
+  applyPanelDensity(density);
+  syncDensitySettings(density);
 });
 load();

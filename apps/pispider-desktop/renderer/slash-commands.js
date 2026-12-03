@@ -14,7 +14,7 @@ const BUILTIN_COMMANDS = [
   { name: "scoped-models", description: "编辑模型循环切换范围", source: "builtin" },
   { name: "export", description: "导出会话（默认 HTML，可指定 .html/.jsonl 路径）", argumentHint: "[路径]", source: "builtin" },
   { name: "import", description: "导入 JSONL 会话", argumentHint: "[路径]", source: "builtin" },
-  { name: "share", description: "分享会话到 GitHub Gist", source: "builtin" },
+  { name: "share", description: "分享会话（按设置目的地）", source: "builtin" },
   { name: "bug", description: "反馈问题", argumentHint: "[描述]", source: "builtin" },
   { name: "copy", description: "复制最后一条助手回复", source: "builtin" },
   { name: "name", description: "设置会话名称", argumentHint: "<名称>", source: "builtin" },
@@ -220,14 +220,117 @@ function resolveBuiltinAction(name, rawArgs) {
   }
 }
 
+const PS_ARGUMENT_GROUPS = {
+  "": [
+    { value: "status", description: "显示领域、规则、提示词、技能和任务状态" },
+    { value: "domain", description: "查看或设置领域模式" },
+    { value: "rules", description: "列出、启用、创建、编辑、删除或重置规则" },
+    { value: "skills", description: "列出、导入、创建或删除技能" },
+    { value: "prompt", description: "查看、重置或检查附加提示词" },
+    { value: "rewind", description: "回退到上一个用户回合或一轮" },
+    { value: "label", description: "设置或清除会话树节点标记" },
+    { value: "task", description: "查看或重置分支感知任务状态" },
+    { value: "reload", description: "重新发现 Skill 等资源" },
+    { value: "help", description: "显示帮助" },
+  ],
+  domain: [
+    { value: "auto", description: "自动推断领域" },
+    { value: "js", description: "JavaScript / Web 领域" },
+    { value: "app", description: "App / 移动端领域" },
+  ],
+  rules: [
+    { value: "list", description: "列出规则" },
+    { value: "use", description: "启用规则" },
+    { value: "create", description: "创建规则" },
+    { value: "edit", description: "编辑规则" },
+    { value: "delete", description: "删除规则" },
+    { value: "reset", description: "清除当前规则或重置规则内容" },
+  ],
+  skills: [
+    { value: "list", description: "列出技能" },
+    { value: "import", description: "导入技能目录" },
+    { value: "create", description: "创建技能" },
+    { value: "delete", description: "删除技能" },
+  ],
+  prompt: [
+    { value: "show", description: "查看最终附加提示词" },
+    { value: "reset", description: "恢复提示词默认内容" },
+    { value: "files", description: "查看提示词文件路径和大小" },
+    { value: "path", description: "查看提示词目录" },
+  ],
+  "prompt reset": [
+    { value: "core", description: "core.md" },
+    { value: "workflow", description: "workflow.md" },
+    { value: "js", description: "js.md" },
+    { value: "app", description: "app.md" },
+  ],
+  rewind: [
+    { value: "once", description: "回退到上一个用户回合" },
+    { value: "round", description: "再回退一轮" },
+  ],
+  task: [
+    { value: "status", description: "查看任务状态" },
+    { value: "reset", description: "重置任务状态" },
+  ],
+};
+
+function parsePsCompletionInput(value) {
+  const text = String(value ?? "");
+  if (!text.startsWith("/ps") || text.includes("\n")) return null;
+  const rest = text.slice(3);
+  if (!rest.startsWith(" ")) return null;
+  const body = rest.slice(1);
+  const parts = body.split(/\s+/);
+  let path = parts.filter(Boolean);
+  let prefix = "";
+  if (!/\s$/.test(body)) {
+    prefix = path.pop() ?? "";
+  } else {
+    path = parts.filter(Boolean);
+  }
+  return { path, prefix };
+}
+
+function psArgumentCompletions(value) {
+  const parsed = parsePsCompletionInput(value);
+  if (!parsed) return null;
+  const group = PS_ARGUMENT_GROUPS[parsed.path.join(" ")] || [];
+  const prefix = parsed.prefix.toLowerCase();
+  const items = group
+    .filter((item) => item.value.toLowerCase().startsWith(prefix))
+    .map((item) => {
+      const command = ["ps", ...parsed.path, item.value].join(" ");
+      return {
+        name: command,
+        insert: `/${command}`,
+        description: item.description,
+        source: "extension",
+      };
+    });
+  return items.length ? { key: `${parsed.path.join(" ")}:${prefix}`, items } : null;
+}
+
+function flattenPsCompletions() {
+  const values = [];
+  for (const [path, group] of Object.entries(PS_ARGUMENT_GROUPS)) {
+    for (const item of group) values.push(path ? `${path} ${item.value}` : item.value);
+  }
+  return values;
+}
+
+const PS_COMPLETION_VALUES = flattenPsCompletions();
+
 const PiSpiderSlash = {
   BUILTIN_COMMANDS,
   SOURCE_LABELS,
   VALID_THINKING_LEVELS,
+  PS_ARGUMENT_GROUPS,
+  PS_COMPLETION_VALUES,
   parseSlashInput,
   mergeCommands,
   filterCommands,
   resolveBuiltinAction,
+  psArgumentCompletions,
 };
 
 if (typeof globalThis !== "undefined") globalThis.PiSpiderSlash = PiSpiderSlash;

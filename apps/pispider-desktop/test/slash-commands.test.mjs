@@ -16,6 +16,8 @@ const {
   mergeCommands,
   filterCommands,
   resolveBuiltinAction,
+  psArgumentCompletions,
+  PS_COMPLETION_VALUES,
 } = require("../renderer/slash-commands.js");
 
 const UPSTREAM_NAMES = [
@@ -131,7 +133,7 @@ test("filterCommands matches name or description and caps at 30", () => {
   const commands = [
     { name: "model", description: "选择模型" },
     { name: "tree", description: "查看会话树并切换分支" },
-    { name: "share", description: "分享会话到 GitHub Gist" },
+    { name: "share", description: "分享会话（按设置目的地）" },
   ];
   assert.deepEqual(filterCommands(commands, "模型").map((command) => command.name), ["model"]);
   assert.deepEqual(filterCommands(commands, "会话").map((command) => command.name), ["tree", "share"]);
@@ -247,4 +249,40 @@ test("remaining commands map to their desktop entry points", () => {
       assert.equal(resolved.payload[key], value, `${commandName}.${key}`);
     }
   }
+});
+
+test("psArgumentCompletions suggests root commands and nested actions", () => {
+  const root = psArgumentCompletions("/ps ");
+  assert.ok(root);
+  assert.equal(root.key, ":");
+  assert.ok(root.items.some((item) => item.insert === "/ps rules"));
+  assert.ok(root.items.some((item) => item.insert === "/ps label"));
+
+  const filtered = psArgumentCompletions("/ps ru");
+  assert.deepEqual(
+    filtered.items.map((item) => item.insert),
+    ["/ps rules"],
+  );
+
+  const rules = psArgumentCompletions("/ps rules ");
+  assert.ok(rules);
+  assert.deepEqual(
+    rules.items.map((item) => item.insert),
+    ["/ps rules list", "/ps rules use", "/ps rules create", "/ps rules edit", "/ps rules delete", "/ps rules reset"],
+  );
+
+  const reset = psArgumentCompletions("/ps prompt reset c");
+  assert.deepEqual(
+    reset.items.map((item) => item.insert),
+    ["/ps prompt reset core"],
+  );
+  assert.equal(psArgumentCompletions("/ps unknown "), null);
+  assert.equal(psArgumentCompletions("/psx "), null);
+});
+
+test("desktop /ps completions stay in sync with the pispider extension", async () => {
+  const { PS_COMPLETION_VALUES: extensionValues } = await import(
+    "../../../packages/pispider/src/commands.js"
+  );
+  assert.deepEqual([...PS_COMPLETION_VALUES].sort(), [...extensionValues].sort());
 });

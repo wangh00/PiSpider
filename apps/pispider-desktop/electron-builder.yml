@@ -15,6 +15,13 @@ files:
   - mcp-catalog.cjs
   - mcp-tool-runtime.cjs
   - theme-store.cjs
+  - permission-tools.cjs
+  - project-registry.cjs
+  - session-archive.cjs
+  - attachment-snapshot.cjs
+  - file-search.cjs
+  - share-destination.cjs
+  - tree-navigation.cjs
   - update-manager.cjs
   - slash-helpers.cjs
   - doctor-report.cjs

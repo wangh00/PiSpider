@@ -31,6 +31,16 @@ const {
 
 const { createMcpToolRuntimeTracker } = require("./mcp-tool-runtime.cjs");
 const { normalizeCustomTheme } = require("./theme-store.cjs");
+const {
+  PERMISSION_MODES,
+  normalizePermissionMode,
+  permissionRuntimeArgs,
+} = require("./permission-tools.cjs");
+const {
+  normalizeShareDestination,
+  assertShareDestination,
+  sharePlanForDestination,
+} = require("./share-destination.cjs");
 const { createUpdateManager, MANUAL_DOWNLOAD_URL } = require("./update-manager.cjs");
 const { autoUpdater } = require("electron-updater");
 
@@ -42,6 +52,35 @@ const {
 } = require("./slash-helpers.cjs");
 
 const { redactDiagnosticText, buildDiagnosticsReport } = require("./doctor-report.cjs");
+const { FILE_SEARCH_IGNORES, parseGitGrepOutput, contentSnippetFromBuffer } = require("./file-search.cjs");
+const {
+  addProject,
+  archiveProject,
+  normalizeArchivedProjects,
+  normalizePinnedProjects,
+  normalizeProjectRegistry,
+  normalizeProjectPath,
+  pinProject,
+  projectKey,
+  projectLabel,
+  rebindProject,
+  removeProject,
+  reorderProjects,
+  restoreProjects,
+} = require("./project-registry.cjs");
+const {
+  MAX_ARCHIVED_SESSIONS,
+  archiveSession,
+  normalizeArchivedSessions,
+  normalizeSessionArchivePath,
+} = require("./session-archive.cjs");
+const { buildNavigateTreeRequest } = require("./tree-navigation.cjs");
+const {
+  MAX_SNAPSHOT_FILES,
+  snapshotAttachmentFiles,
+  pruneAttachmentSnapshots,
+  removeSessionSnapshots,
+} = require("./attachment-snapshot.cjs");
 
 const { resolvePackagedLayout, buildNodeSpawn } = require("./packaged-runtime.cjs");
 
@@ -139,15 +178,22 @@ const THEME_COLORS = {
 };
 
 function send(channel, payload) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
   }
 }
 
 function sendToPanel(kind, channel, payload) {
   const win = panelWindows.get(kind);
-  if (win && !win.isDestroyed()) {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
     win.webContents.send(channel, payload);
+  }
+}
+
+function broadcast(channel, payload) {
+  send(channel, payload);
+  for (const win of panelWindows.values()) {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(channel, payload);
   }
 }
 
@@ -233,7 +279,9 @@ async function loadCustomTheme() {
 
 function broadcastCustomTheme() {
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send("theme:custom-changed", customTheme);
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send("theme:custom-changed", customTheme);
+    }
   }
 }
 
@@ -242,7 +290,7 @@ function setThemeMode(theme) {
   nativeTheme.themeSource = nextTheme;
   setWindowTheme(nextTheme);
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed()) win.webContents.send("theme:changed", nextTheme);
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send("theme:changed", nextTheme);
   }
   return nextTheme;
 }
@@ -278,6 +326,32 @@ async function setAppZoomFactor(value) {
   return appZoomFactor;
 }
 
+const UI_DENSITIES = ["comfortable", "compact"];
+let appDensity = "comfortable";
+
+function normalizeDensity(value) {
+  return UI_DENSITIES.includes(value) ? value : "comfortable";
+}
+
+async function loadDensity() {
+  const settings = await readDesktopSettings().catch(() => ({}));
+  appDensity = normalizeDensity(settings.uiDensity);
+  return appDensity;
+}
+
+async function setAppDensity(value) {
+  appDensity = normalizeDensity(value);
+  const settings = await readDesktopSettings().catch(() => ({}));
+  settings.uiDensity = appDensity;
+  await writeDesktopSettings(settings);
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send("ui:density-changed", appDensity);
+    }
+  }
+  return appDensity;
+}
+
 async function loadRuntimePaths() {
   if (runtimePaths) return runtimePaths;
   const homeModule = await import(
@@ -290,6 +364,7 @@ async function loadRuntimePaths() {
     version: homeModule.VERSION,
     home,
     workspace: repoRoot,
+    defaultWorkspaceDir: path.join(home, "workspace"),
     agentDir,
     packageRoot: path.join(repoRoot, "packages", "pispider"),
     sessionDir: homeModule.resolveSessionDir(home),
@@ -304,6 +379,7 @@ async function loadRuntimePaths() {
     projectPromptTemplatesDir: path.join(repoRoot, ".pi", "prompts"),
     extensionsDir: path.join(agentDir, "extensions"),
     projectExtensionsDir: path.join(repoRoot, ".pi", "extensions"),
+    attachmentsDir: path.join(agentDir, "attachments"),
     userNpmDir: path.join(agentDir, "npm"),
     projectNpmDir: path.join(repoRoot, ".pi", "npm"),
     desktopSettingsPath: path.join(agentDir, "desktop.json"),
@@ -327,45 +403,317 @@ async function writeDesktopSettings(settings) {
   await writeJsonObject(paths.desktopSettingsPath, settings);
 }
 
-async function getProjectTrustState() {
+function currentWorkspacePath() {
+  const candidate = typeof agent?.cwd === "string" ? agent.cwd.trim() : "";
+  return candidate && path.isAbsolute(candidate) ? path.normalize(candidate) : repoRoot;
+}
+
+function projectTrustMap(settings) {
+  if (settings.projectTrust && typeof settings.projectTrust === "object" && !Array.isArray(settings.projectTrust)) {
+    return { ...settings.projectTrust };
+  }
+  if (settings.projectTrust === "trust") {
+    return { [projectKey(repoRoot)]: "trust" };
+  }
+  return {};
+}
+
+async function getProjectTrustState(workspacePath = currentWorkspacePath()) {
   const settings = await readDesktopSettings();
+  const workspace = normalizeProjectPath(workspacePath) || currentWorkspacePath();
+  const mode = projectTrustMap(settings)[projectKey(workspace)] === "trust" ? "trust" : "ask";
+  return { mode, workspace, trusted: mode === "trust" };
+}
+
+async function setProjectTrustState(mode, workspacePath = currentWorkspacePath()) {
+  if (mode !== "ask" && mode !== "trust") throw new Error("项目信任模式无效");
+  const workspace = normalizeProjectPath(workspacePath);
+  if (!workspace) throw new Error("项目工作区路径无效");
+  const settings = await readDesktopSettings();
+  const map = projectTrustMap(settings);
+  if (mode === "trust") map[projectKey(workspace)] = "trust";
+  else delete map[projectKey(workspace)];
+  settings.projectTrust = map;
+  await writeDesktopSettings(settings);
+  return getProjectTrustState(workspace);
+}
+
+async function readProjectRegistry() {
+  return normalizeProjectRegistry(await readDesktopSettings());
+}
+
+async function writeProjectRegistry(registry) {
+  const settings = await readDesktopSettings();
+  const serialize = (entry) => ({
+    path: entry.path,
+    label: entry.label,
+    ...(entry.aliases?.length ? { aliases: entry.aliases } : {}),
+  });
+  settings.projects = registry.projects.map(serialize);
+  settings.hiddenProjects = registry.hiddenProjects.map(serialize);
+  settings.pinnedProjects = normalizePinnedProjects(registry.pinnedProjects ?? settings.pinnedProjects);
+  settings.archivedProjects = normalizeArchivedProjects(
+    registry.archivedProjects ?? settings.archivedProjects,
+  );
+  await writeDesktopSettings(settings);
+}
+
+async function projectRegistryState() {
+  const registry = await readProjectRegistry();
+  const withState = (entry) => ({
+    path: entry.path,
+    label: entry.label,
+    aliases: entry.aliases,
+    missing: !fs.existsSync(entry.path),
+  });
   return {
-    mode: settings.projectTrust === "trust" ? "trust" : "ask",
+    ok: true,
+    projects: registry.projects.map(withState),
+    hiddenProjects: registry.hiddenProjects.map(withState),
+    pinnedProjects: registry.pinnedProjects,
+    archivedProjects: registry.archivedProjects,
   };
 }
 
-async function setProjectTrustState(mode) {
-  if (mode !== "ask" && mode !== "trust") throw new Error("项目信任模式无效");
-  const settings = await readDesktopSettings();
-  settings.projectTrust = mode;
-  await writeDesktopSettings(settings);
-  return getProjectTrustState();
+async function rememberProject(workspacePath) {
+  const target = normalizeProjectPath(workspacePath);
+  if (!target) return;
+  const paths = await loadRuntimePaths();
+  if (projectKey(target) === projectKey(paths.defaultWorkspaceDir)) return;
+  const registry = await readProjectRegistry();
+  const next = addProject(registry.projects, registry.hiddenProjects, target, null);
+  const archivedProjects = registry.archivedProjects.filter(
+    (entry) => projectKey(entry) !== projectKey(target),
+  );
+  const before = JSON.stringify(registry);
+  const after = JSON.stringify({ ...next, archivedProjects });
+  if (before === after) return;
+  await writeProjectRegistry({ ...next, archivedProjects });
+  broadcast("projects:changed", { reason: "remember" });
 }
 
-function normalizePermissionMode(mode) {
-  return mode === "readonly" || mode === "none" ? mode : "full";
+async function addProjectState(workspacePath, label) {
+  const target = normalizeProjectPath(workspacePath);
+  if (!target) throw new Error("项目路径必须是绝对路径");
+  let stat;
+  try {
+    stat = await fsp.stat(target);
+  } catch {
+    throw new Error("项目目录不存在");
+  }
+  if (!stat.isDirectory()) throw new Error("项目路径不是目录");
+  const paths = await loadRuntimePaths();
+  if (projectKey(target) === projectKey(paths.defaultWorkspaceDir)) {
+    throw new Error("默认空间不需要加入项目列表");
+  }
+  const registry = await readProjectRegistry();
+  const next = addProject(registry.projects, registry.hiddenProjects, target, label);
+  const archivedProjects = registry.archivedProjects.filter(
+    (entry) => projectKey(entry) !== projectKey(target),
+  );
+  await writeProjectRegistry({ ...next, archivedProjects });
+  broadcast("projects:changed", { reason: "add" });
+  return projectRegistryState();
 }
 
-function projectPermissionMode(settings) {
+async function renameProjectState(workspacePath, label) {
+  const target = normalizeProjectPath(workspacePath);
+  if (!target) throw new Error("项目路径无效");
+  const value = String(label || "").trim();
+  if (!value) throw new Error("项目名称不能为空");
+  const registry = await readProjectRegistry();
+  await writeProjectRegistry(addProject(registry.projects, registry.hiddenProjects, target, value));
+  broadcast("projects:changed", { reason: "rename" });
+  return projectRegistryState();
+}
+
+async function removeProjectState(workspacePath) {
+  const target = normalizeProjectPath(workspacePath);
+  if (!target) throw new Error("项目路径无效");
+  const paths = await loadRuntimePaths();
+  if (projectKey(target) === projectKey(paths.defaultWorkspaceDir)) {
+    throw new Error("默认空间不能从项目树移除");
+  }
+  const activeWorkspace =
+    typeof agent?.cwd === "string" && path.isAbsolute(agent.cwd) ? normalizeProjectPath(agent.cwd) : "";
+  if (activeWorkspace && projectKey(target) === projectKey(activeWorkspace)) {
+    throw new Error("当前项目不能从项目树移除");
+  }
+  const registry = await readProjectRegistry();
+  const result = removeProject(registry.projects, registry.hiddenProjects, target);
+  const pinnedProjects = registry.pinnedProjects.filter((entry) => projectKey(entry) !== projectKey(target));
+  const archivedProjects = registry.archivedProjects.filter(
+    (entry) => projectKey(entry) !== projectKey(target),
+  );
+  await writeProjectRegistry({ ...result, pinnedProjects, archivedProjects });
+  broadcast("projects:changed", { reason: "remove" });
+  return projectRegistryState();
+}
+
+async function reorderProjectState(pathsInOrder) {
+  const registry = await readProjectRegistry();
+  const nextProjects = reorderProjects(registry.projects, pathsInOrder);
+  await writeProjectRegistry({ projects: nextProjects, hiddenProjects: registry.hiddenProjects });
+  broadcast("projects:changed", { reason: "reorder" });
+  return projectRegistryState();
+}
+
+async function restoreProjectsState(pathsInOrder = null) {
+  const registry = await readProjectRegistry();
+  const result = restoreProjects(registry.projects, registry.hiddenProjects, pathsInOrder);
+  await writeProjectRegistry({ projects: result.projects, hiddenProjects: result.hiddenProjects });
+  broadcast("projects:changed", { reason: "restore" });
+  return projectRegistryState();
+}
+
+async function pinProjectState(workspacePath, pinned) {
+  const target = normalizeProjectPath(workspacePath);
+  if (!target) throw new Error("项目路径无效");
+  const paths = await loadRuntimePaths();
+  if (projectKey(target) === projectKey(paths.defaultWorkspaceDir)) {
+    throw new Error("默认空间不支持置顶");
+  }
+  const registry = await readProjectRegistry();
+  const pinnedProjects = pinProject(registry.pinnedProjects, target, Boolean(pinned));
+  const archivedProjects = Boolean(pinned)
+    ? archiveProject(registry.archivedProjects, target, false)
+    : registry.archivedProjects;
+  await writeProjectRegistry({ ...registry, pinnedProjects, archivedProjects });
+  broadcast("projects:changed", { reason: "pin" });
+  return projectRegistryState();
+}
+
+async function archiveProjectState(workspacePath, archived) {
+  const target = normalizeProjectPath(workspacePath);
+  if (!target) throw new Error("项目路径无效");
+  const paths = await loadRuntimePaths();
+  if (projectKey(target) === projectKey(paths.defaultWorkspaceDir)) {
+    throw new Error("默认空间不支持归档");
+  }
+  const activeWorkspace =
+    typeof agent?.cwd === "string" && path.isAbsolute(agent.cwd) ? normalizeProjectPath(agent.cwd) : "";
+  if (Boolean(archived) && activeWorkspace && projectKey(target) === projectKey(activeWorkspace)) {
+    throw new Error("当前工作区不能归档");
+  }
+  const registry = await readProjectRegistry();
+  let nextProjects = registry.projects;
+  let nextHidden = registry.hiddenProjects;
+  if (Boolean(archived) && !nextProjects.some((entry) => entry.key === projectKey(target))) {
+    ({ projects: nextProjects, hiddenProjects: nextHidden } = addProject(
+      nextProjects,
+      nextHidden,
+      target,
+      null,
+    ));
+  }
+  const archivedProjects = archiveProject(registry.archivedProjects, target, Boolean(archived));
+  const pinnedProjects = Boolean(archived)
+    ? pinProject(registry.pinnedProjects, target, false)
+    : registry.pinnedProjects;
+  await writeProjectRegistry({ projects: nextProjects, hiddenProjects: nextHidden, pinnedProjects, archivedProjects });
+  broadcast("projects:changed", { reason: "archive" });
+  return projectRegistryState();
+}
+
+async function rebindProjectState(workspacePath, nextWorkspacePath) {
+  const source = normalizeProjectPath(workspacePath);
+  const target = normalizeProjectPath(nextWorkspacePath);
+  if (!source) throw new Error("项目路径无效");
+  if (!target) throw new Error("新项目路径必须是绝对路径");
+  const paths = await loadRuntimePaths();
+  if (projectKey(target) === projectKey(paths.defaultWorkspaceDir)) {
+    throw new Error("默认空间不能作为项目目录");
+  }
+  let stat;
+  try {
+    stat = await fsp.stat(target);
+  } catch {
+    throw new Error("新项目目录不存在");
+  }
+  if (!stat.isDirectory()) throw new Error("新项目路径不是目录");
+  const activeWorkspace =
+    typeof agent?.cwd === "string" && path.isAbsolute(agent.cwd) ? normalizeProjectPath(agent.cwd) : "";
+  if (activeWorkspace && projectKey(source) === projectKey(activeWorkspace)) {
+    throw new Error("当前项目正在使用，请先切换到其他工作区再重新绑定");
+  }
+  const registry = await readProjectRegistry();
+  const result = rebindProject(registry.projects, registry.hiddenProjects, source, target);
+  if (!result.rebound) throw new Error("新旧项目路径相同");
+  const pinnedProjects = registry.pinnedProjects.map((entry) =>
+    projectKey(entry) === projectKey(source) ? target : entry,
+  );
+  const wasArchived = registry.archivedProjects.some((entry) => projectKey(entry) === projectKey(source));
+  const archivedProjects = archiveProject(registry.archivedProjects, source, false);
+  const nextArchived = wasArchived
+    ? archiveProject(archivedProjects, target, true)
+    : archivedProjects;
+  await writeProjectRegistry({
+    projects: result.projects,
+    hiddenProjects: result.hiddenProjects,
+    pinnedProjects,
+    archivedProjects: nextArchived,
+  });
+  broadcast("projects:changed", { reason: "rebind" });
+  return projectRegistryState();
+}
+
+function pathKey(value) {
+  const resolved = path.resolve(String(value || ""));
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function samePath(left, right) {
+  if (!left || !right) return false;
+  return pathKey(left) === pathKey(right);
+}
+
+function readSessionCwdSync(sessionPath) {
+  if (!sessionPath) return "";
+  let handle;
+  try {
+    handle = fs.openSync(sessionPath, "r");
+    const buffer = Buffer.alloc(8192);
+    const bytes = fs.readSync(handle, buffer, 0, buffer.length, 0);
+    const firstLine = buffer.subarray(0, bytes).toString("utf8").split("\n")[0];
+    const header = JSON.parse(firstLine);
+    if (header?.type !== "session" || typeof header.cwd !== "string" || !header.cwd.trim()) return "";
+    return path.resolve(header.cwd);
+  } catch {
+    return "";
+  } finally {
+    if (handle !== undefined) {
+      try {
+        fs.closeSync(handle);
+      } catch {
+        // The session file may already be gone.
+      }
+    }
+  }
+}
+
+function projectPermissionMode(settings, projectPath = repoRoot) {
+  const key = path.resolve(String(projectPath || repoRoot));
   const byProject =
     settings.projectPermissions && typeof settings.projectPermissions === "object"
-      ? settings.projectPermissions[repoRoot]
+      ? settings.projectPermissions[key]
       : undefined;
   const legacy = settings.permissionMode;
   return normalizePermissionMode(byProject ?? legacy);
 }
 
-function sessionPermissionMode(settings, sessionPath) {
+function sessionPermissionMode(settings, sessionPath, projectPath = "") {
   const target = sessionPath ? path.resolve(String(sessionPath)) : "";
   const bySession =
     target && settings.sessionPermissions && typeof settings.sessionPermissions === "object"
       ? settings.sessionPermissions[target]
       : undefined;
-  return normalizePermissionMode(bySession ?? projectPermissionMode(settings));
+  const project = projectPath || readSessionCwdSync(target) || repoRoot;
+  return normalizePermissionMode(bySession ?? projectPermissionMode(settings, project));
 }
 
-function permissionModeFromSettings(settings, sessionPath = "") {
-  return sessionPermissionMode(settings, sessionPath || settings.lastSessionPath || "");
+function permissionModeFromSettings(settings, sessionPath = "", projectPath = "") {
+  const target = sessionPath || settings.lastSessionPath || "";
+  return sessionPermissionMode(settings, target, projectPath || readSessionCwdSync(target));
 }
 
 async function rememberSessionPermission(sessionPath, mode) {
@@ -380,21 +728,47 @@ async function rememberSessionPermission(sessionPath, mode) {
     settings.sessionPermissions && typeof settings.sessionPermissions === "object"
       ? settings.sessionPermissions
       : {};
-  const normalized = normalizePermissionMode(mode);
   if (typeof sessionPermissions[target] === "string") return;
-  settings.sessionPermissions = { ...sessionPermissions, [target]: normalized };
+  settings.sessionPermissions = { ...sessionPermissions, [target]: normalizePermissionMode(mode) };
   await writeDesktopSettings(settings);
 }
 
-async function forgetSessionPermission(sessionPath) {
+async function forgetSessionState(sessionPaths) {
+  const targets = new Set(
+    (Array.isArray(sessionPaths) ? sessionPaths : [sessionPaths])
+      .filter((item) => typeof item === "string" && item.trim())
+      .map((item) => path.resolve(item)),
+  );
+  if (!targets.size) return;
   const settings = await readDesktopSettings();
-  if (!settings.sessionPermissions || typeof settings.sessionPermissions !== "object") return;
-  const target = path.resolve(String(sessionPath || ""));
-  if (!settings.sessionPermissions[target]) return;
-  const next = { ...settings.sessionPermissions };
-  delete next[target];
-  settings.sessionPermissions = next;
-  await writeDesktopSettings(settings);
+  let changed = false;
+  for (const key of ["pinnedSessions", "sessionOrder", "archivedSessions"]) {
+    if (!Array.isArray(settings[key])) continue;
+    const next = settings[key].filter(
+      (item) => typeof item === "string" && !targets.has(path.resolve(item)),
+    );
+    if (next.length !== settings[key].length) {
+      settings[key] = next;
+      changed = true;
+    }
+  }
+  if (settings.sessionPermissions && typeof settings.sessionPermissions === "object") {
+    let permissionChanged = false;
+    for (const target of targets) {
+      if (settings.sessionPermissions[target]) {
+        delete settings.sessionPermissions[target];
+        permissionChanged = true;
+      }
+    }
+    if (permissionChanged) changed = true;
+  }
+  for (const key of ["pinnedSessions", "sessionOrder", "archivedSessions"]) {
+    if (Array.isArray(settings[key]) && settings[key].length === 0) {
+      delete settings[key];
+      changed = true;
+    }
+  }
+  if (changed) await writeDesktopSettings(settings);
 }
 
 async function getPermissionState() {
@@ -409,37 +783,22 @@ async function getPermissionState() {
     : typeof settings.lastSessionPath === "string" && settings.lastSessionPath
       ? path.resolve(settings.lastSessionPath)
       : "";
+  const mode = normalizePermissionMode(
+    agent?.runtimePermissionMode || permissionModeFromSettings(settings, sessionFile, agent?.cwd || ""),
+  );
   return {
-    mode: normalizePermissionMode(
-      agent?.runtimePermissionMode || permissionModeFromSettings(settings, sessionFile),
-    ),
+    mode,
     scope: sessionFile ? "session" : "project",
-    project: repoRoot,
+    project: agent?.cwd || repoRoot,
     sessionFile,
   };
 }
 
-function permissionRuntimeArgs(mode) {
-  if (mode === "readonly") {
-    return ["--tools", "read,grep,find,ls", "--exclude-tools", "mcp__*"];
-  }
-  if (mode === "none") return ["--no-tools"];
-  return [];
-}
-
-async function ensureRuntimePermissionForSession(agentProcess, sessionPath) {
-  const settings = await readDesktopSettings();
-  const targetMode = sessionPermissionMode(settings, sessionPath);
-  if (agentProcess.runtimePermissionMode !== targetMode) {
-    agentProcess.runtimePermissionMode = targetMode;
-    await agentProcess.restart(false);
-  }
-  return targetMode;
-}
-
 async function restartAgentPreservingSession(notify = false, permissionMode = null) {
   const agentProcess = ensureAgent();
-  if (permissionMode) agentProcess.runtimePermissionMode = normalizePermissionMode(permissionMode);
+  if (permissionMode) {
+    agentProcess.runtimePermissionMode = normalizePermissionMode(permissionMode);
+  }
   await ensureDefaultThinkingLevels().catch(() => {});
   const current = await agentProcess
     .call("get_state", {}, 5_000)
@@ -448,19 +807,23 @@ async function restartAgentPreservingSession(notify = false, permissionMode = nu
   await agentProcess.restart(notify);
   if (sessionFile) {
     const response = await agentProcess.call("switch_session", { sessionPath: sessionFile }, 30_000);
-    if (response?.success) await rememberLastSession(sessionFile).catch(() => {});
+    if (response?.success) {
+      const sessionCwd = readSessionCwdSync(sessionFile);
+      if (sessionCwd) agentProcess.cwd = sessionCwd;
+      await rememberLastSession(sessionFile).catch(() => {});
+    }
   }
   return { sessionFile };
 }
 
 async function setPermissionState(mode) {
-  if (!["full", "readonly", "none"].includes(mode)) throw new Error("权限模式无效");
+  if (!PERMISSION_MODES.includes(mode)) throw new Error("权限模式无效");
+  const normalized = normalizePermissionMode(mode);
   const agentProcess = ensureAgent();
   const current = await agentProcess
     .call("get_state", {}, 5_000)
     .catch(() => null);
   const sessionFile = current?.success ? String(current.data?.sessionFile || "") : "";
-  const normalized = normalizePermissionMode(mode);
   const settings = await readDesktopSettings();
   if (sessionFile) {
     const target = path.resolve(sessionFile);
@@ -474,25 +837,52 @@ async function setPermissionState(mode) {
       settings.projectPermissions && typeof settings.projectPermissions === "object"
         ? settings.projectPermissions
         : {};
-    settings.projectPermissions = { ...projectPermissions, [repoRoot]: normalized };
+    settings.projectPermissions = { ...projectPermissions, [agentProcess.cwd || repoRoot]: normalized };
   }
   delete settings.permissionMode;
   await writeDesktopSettings(settings);
   await restartAgentPreservingSession(false, normalized);
   const scope = sessionFile ? "session" : "project";
-  send("permission:changed", { mode: normalized, scope, project: repoRoot, sessionFile });
+  send("permission:changed", {
+    mode: normalized,
+    scope,
+    project: agentProcess.cwd || repoRoot,
+    sessionFile,
+  });
   return getPermissionState();
 }
 
-async function newSessionWithPermission() {
+async function resolveWorkspaceTarget(workspacePath) {
+  const paths = await loadRuntimePaths();
+  const requested = String(workspacePath || "").trim();
+  const target = requested ? path.resolve(requested) : path.resolve(paths.defaultWorkspaceDir);
+  try {
+    const stat = await fsp.stat(target);
+    if (!stat.isDirectory()) throw new Error("所选工作区不是文件夹");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    if (requested) throw new Error("所选工作区不存在或无法访问");
+    await fsp.mkdir(target, { recursive: true });
+  }
+  return target;
+}
+
+async function newSessionWithPermission(workspacePath = "") {
   const agentProcess = ensureAgent();
+  const target = await resolveWorkspaceTarget(workspacePath);
   const settings = await readDesktopSettings();
-  const defaultMode = projectPermissionMode(settings);
-  if (agentProcess.runtimePermissionMode !== defaultMode) {
+  const defaultMode = projectPermissionMode(settings, target);
+  const cwdChanged = !samePath(agentProcess.cwd, target);
+  const permissionChanged = agentProcess.runtimePermissionMode !== defaultMode;
+  if (cwdChanged) agentProcess.cwd = target;
+  let response;
+  if (cwdChanged || permissionChanged) {
     agentProcess.runtimePermissionMode = defaultMode;
     await agentProcess.restart(false);
+    response = { type: "response", command: "new_session", success: true, data: { cancelled: false } };
+  } else {
+    response = await agentProcess.call("new_session", {}, 30_000);
   }
-  const response = await agentProcess.call("new_session", {}, 30_000);
   if (response?.success) {
     const state = await agentProcess.call("get_state", {}, 5_000).catch(() => null);
     const sessionFile = state?.success ? String(state.data?.sessionFile || "") : "";
@@ -500,21 +890,29 @@ async function newSessionWithPermission() {
       await rememberLastSession(sessionFile).catch(() => {});
       await rememberSessionPermission(sessionFile, defaultMode).catch(() => {});
     }
+    await rememberProject(target).catch(() => {});
+    broadcast("workspace:changed", { workspace: target, reason: "new-session" });
   }
-  return response;
+  return { ...response, workspace: target };
 }
 
 async function switchSessionWithPermission(sessionPath) {
   const agentProcess = ensureAgent();
   const settings = await readDesktopSettings();
-  const targetMode = sessionPermissionMode(settings, sessionPath);
+  const sessionCwd = readSessionCwdSync(sessionPath);
+  const targetMode = sessionPermissionMode(settings, sessionPath, sessionCwd || agentProcess.cwd || repoRoot);
   if (agentProcess.runtimePermissionMode !== targetMode) {
     await restartAgentPreservingSession(false, targetMode);
   }
   const response = await agentProcess.call("switch_session", { sessionPath }, 30_000);
   if (response?.success) {
+    if (sessionCwd) agentProcess.cwd = sessionCwd;
     await rememberLastSession(sessionPath).catch(() => {});
     await rememberSessionPermission(sessionPath, targetMode).catch(() => {});
+    if (sessionCwd) {
+      await rememberProject(sessionCwd).catch(() => {});
+      broadcast("workspace:changed", { workspace: sessionCwd, reason: "switch-session" });
+    }
   }
   return response;
 }
@@ -527,7 +925,7 @@ async function readMcpConfig(scope = "user") {
   const normalizedScope = normalizeMcpScope(scope);
   let mcpPath;
   if (normalizedScope === "project") {
-    mcpPath = path.join(repoRoot, ".pi", "mcp.json");
+    mcpPath = path.join(currentWorkspacePath(), ".pi", "mcp.json");
   } else {
     const paths = await loadRuntimePaths();
     mcpPath = path.join(paths.agentDir, "mcp.json");
@@ -1397,19 +1795,19 @@ async function resetPromptData(name) {
 async function listPromptTemplateData() {
   const paths = await loadRuntimePaths();
   const templatesModule = await loadPispiderModule("prompt-templates.js");
-  return templatesModule.listPromptTemplates(paths.home, repoRoot);
+  return templatesModule.listPromptTemplates(paths.home, currentWorkspacePath());
 }
 
 async function readPromptTemplateData(scope, id) {
   const paths = await loadRuntimePaths();
   const templatesModule = await loadPispiderModule("prompt-templates.js");
-  return templatesModule.readPromptTemplate(paths.home, scope, repoRoot, id);
+  return templatesModule.readPromptTemplate(paths.home, scope, currentWorkspacePath(), id);
 }
 
 async function createPromptTemplateData(input) {
   const paths = await loadRuntimePaths();
   const templatesModule = await loadPispiderModule("prompt-templates.js");
-  const result = await templatesModule.createPromptTemplate(paths.home, input?.scope, repoRoot, input);
+  const result = await templatesModule.createPromptTemplate(paths.home, input?.scope, currentWorkspacePath(), input);
   send("resources:changed", { kind: "prompt-templates" });
   return result;
 }
@@ -1417,7 +1815,7 @@ async function createPromptTemplateData(input) {
 async function updatePromptTemplateData(scope, id, input) {
   const paths = await loadRuntimePaths();
   const templatesModule = await loadPispiderModule("prompt-templates.js");
-  const result = await templatesModule.updatePromptTemplate(paths.home, scope, repoRoot, id, input);
+  const result = await templatesModule.updatePromptTemplate(paths.home, scope, currentWorkspacePath(), id, input);
   send("resources:changed", { kind: "prompt-templates" });
   return result;
 }
@@ -1425,7 +1823,7 @@ async function updatePromptTemplateData(scope, id, input) {
 async function deletePromptTemplateData(scope, id) {
   const paths = await loadRuntimePaths();
   const templatesModule = await loadPispiderModule("prompt-templates.js");
-  const backup = await templatesModule.deletePromptTemplate(paths.home, scope, repoRoot, id);
+  const backup = await templatesModule.deletePromptTemplate(paths.home, scope, currentWorkspacePath(), id);
   send("resources:changed", { kind: "prompt-templates" });
   return { ok: true, backup };
 }
@@ -1434,7 +1832,7 @@ async function listExtensionData() {
   const paths = await loadRuntimePaths();
   const trust = await getProjectTrustState();
   const extensionsModule = await loadPispiderModule("extensions.js");
-  return extensionsModule.listExtensionInventory(paths.home, repoRoot, {
+  return extensionsModule.listExtensionInventory(paths.home, currentWorkspacePath(), {
     projectTrusted: trust.mode === "trust",
   });
 }
@@ -1442,7 +1840,7 @@ async function listExtensionData() {
 async function toggleExtensionData(target, enabled) {
   const paths = await loadRuntimePaths();
   const extensionsModule = await loadPispiderModule("extensions.js");
-  const result = await extensionsModule.setExtensionEnabled(paths.home, repoRoot, target, Boolean(enabled));
+  const result = await extensionsModule.setExtensionEnabled(paths.home, currentWorkspacePath(), target, Boolean(enabled));
   send("resources:changed", { kind: "extensions" });
   return result;
 }
@@ -1471,7 +1869,7 @@ async function pathExists(targetPath) {
   }
 }
 
-async function runPiCliCommand(args) {
+async function runPiCliCommand(args, cwd = repoRoot) {
   try {
     const paths = await loadRuntimePaths();
     const cliPath = await resolvePackageCliPath();
@@ -1492,7 +1890,7 @@ async function runPiCliCommand(args) {
         coreCacheRoot: packagedLayout.coreCacheRoot,
       });
       result = await execFileAsync(plan.command, plan.args, {
-        cwd: repoRoot,
+        cwd,
         env: plan.env,
         timeout: 180_000,
         maxBuffer: 4 * 1024 * 1024,
@@ -1500,7 +1898,7 @@ async function runPiCliCommand(args) {
       });
     } else {
       result = await execFileAsync(nodeExecutable, [cliPath, ...args], {
-        cwd: repoRoot,
+        cwd,
         env: cliEnv,
         timeout: 180_000,
         maxBuffer: 4 * 1024 * 1024,
@@ -1695,7 +2093,7 @@ async function startOAuthLogin(provider) {
   if (activeOAuthLogin) throw new Error("已有账号登录正在进行，请先取消");
   const paths = await loadRuntimePaths();
   const deviceId = await getOrCreateDeviceId();
-  const permissionMode = (await getPermissionState()).mode;
+  const permission = await getPermissionState();
   const bridge = await spawnOAuthBridge();
   const loginId = randomUUID();
   const active = {
@@ -1704,7 +2102,7 @@ async function startOAuthLogin(provider) {
     child: bridge.child,
     bridge,
     cancelled: false,
-    permissionMode,
+    permissionMode: permission.mode,
   };
   active.timeout = setTimeout(() => {
     active.cancelled = true;
@@ -1883,7 +2281,7 @@ async function installPackageData(input) {
   const args = ["install", source];
   if (scope === "project") args.push("--local");
   args.push(trust.mode === "trust" ? "--approve" : "--no-approve");
-  const result = await runPiCliCommand(args);
+  const result = await runPiCliCommand(args, currentWorkspacePath());
   if (!result.ok) {
     return {
       ok: false,
@@ -1901,7 +2299,7 @@ async function removePackageData(input) {
   if (scope === "project") args.push("--local");
   const trust = await getProjectTrustState();
   args.push(trust.mode === "trust" ? "--approve" : "--no-approve");
-  const result = await runPiCliCommand(args);
+  const result = await runPiCliCommand(args, currentWorkspacePath());
   if (!result.ok) {
     return {
       ok: false,
@@ -1919,7 +2317,7 @@ async function updatePackageData(input) {
   if (scope === "project") args.push("--local");
   const trust = await getProjectTrustState();
   args.push(trust.mode === "trust" ? "--approve" : "--no-approve");
-  const result = await runPiCliCommand(args);
+  const result = await runPiCliCommand(args, currentWorkspacePath());
   if (!result.ok) {
     return {
       ok: false,
@@ -1933,7 +2331,8 @@ async function updatePackageData(input) {
 
 async function collectDiagnosticsData() {
   const paths = await loadRuntimePaths();
-  const trust = await getProjectTrustState();
+  const workspacePath = currentWorkspacePath();
+  const trust = await getProjectTrustState(workspacePath);
   let settings = {};
   let settingsError = null;
   try {
@@ -1949,7 +2348,7 @@ async function collectDiagnosticsData() {
     : null;
   const [versionResult, listResult, authResult] = await Promise.all([
     runPiCliCommand(["--version"]),
-    runPiCliCommand(["list", trust.mode === "trust" ? "--approve" : "--no-approve"]),
+    runPiCliCommand(["list", trust.mode === "trust" ? "--approve" : "--no-approve"], workspacePath),
     authArgs ? runPiCliCommand(authArgs) : Promise.resolve(null),
   ]);
   let auth = null;
@@ -1986,12 +2385,13 @@ async function collectDiagnosticsData() {
     settingsError,
     permission: await getPermissionState(),
     trust: trust.mode,
+    workspace: workspacePath,
     files: {
       settings: await pathExists(paths.settingsPath),
       models: await pathExists(paths.modelsPath),
       auth: await pathExists(paths.authPath),
-      projectSettings: await pathExists(path.join(repoRoot, ".pi", "settings.json")),
-      projectMcp: await pathExists(path.join(repoRoot, ".pi", "mcp.json")),
+      projectSettings: await pathExists(path.join(workspacePath, ".pi", "settings.json")),
+      projectMcp: await pathExists(path.join(workspacePath, ".pi", "mcp.json")),
     },
     paths: {
       agent: paths.agentDir,
@@ -2309,6 +2709,7 @@ async function getAdvancedSettingsState() {
     defaultTools: Array.isArray(settings.defaultTools)
       ? settings.defaultTools.filter((item) => typeof item === "string")
       : [],
+    shareDestination: normalizeShareDestination(settings.sessionShareDestination),
     compaction: {
       enabled: typeof compaction.enabled === "boolean" ? compaction.enabled : COMPACTION_DEFAULTS.enabled,
       reserveTokens:
@@ -2335,6 +2736,7 @@ async function setAdvancedSettingsState(input) {
   const httpProxy = normalizeHttpProxySetting(input.httpProxy);
   const shellPath = normalizeShellPathSetting(input.shellPath);
   const defaultTools = normalizeDefaultToolsSetting(input.defaultTools);
+  const shareDestination = assertShareDestination(input.shareDestination);
   const compactionInput = normalizeCompactionSetting(input.compaction);
   const paths = await loadRuntimePaths();
   const settings = await readJsonObject(paths.settingsPath, "settings.json");
@@ -2345,6 +2747,7 @@ async function setAdvancedSettingsState(input) {
   else delete settings.shellPath;
   if (defaultTools.length) settings.defaultTools = defaultTools;
   else delete settings.defaultTools;
+  settings.sessionShareDestination = shareDestination;
   const previousCompaction =
     settings.compaction && typeof settings.compaction === "object" && !Array.isArray(settings.compaction)
       ? settings.compaction
@@ -2367,6 +2770,7 @@ async function setAdvancedSettingsState(input) {
     httpProxy,
     shellPath,
     defaultTools,
+    shareDestination,
     compaction: compactionInput,
     restarted,
     restartError,
@@ -2832,13 +3236,13 @@ async function readProjectFile(targetPath) {
   if (typeof targetPath !== "string" || !targetPath.trim()) {
     throw new Error("缺少文件路径");
   }
-  const root = path.resolve(repoRoot);
+  const root = path.resolve(currentWorkspacePath());
   const absolute = path.isAbsolute(targetPath)
     ? path.normalize(targetPath)
     : path.resolve(root, targetPath);
   const relative = path.relative(root, absolute);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new Error("只能查看项目根目录内的文件");
+    throw new Error("只能查看当前工作区内的文件");
   }
   const stat = await fsp.stat(absolute);
   if (!stat.isFile()) throw new Error("目标不是文件");
@@ -3084,6 +3488,7 @@ async function searchSessions(rawQuery, sort = "relevance") {
           .map((item) => path.resolve(item))
       : [],
   );
+  const archived = new Set(normalizeArchivedSessions(settings.archivedSessions, paths.sessionDir));
 
   const matches = [];
   for (const file of files) {
@@ -3096,6 +3501,8 @@ async function searchSessions(rawQuery, sort = "relevance") {
     if (!record) continue;
     const match = matchSessionSearchRecord(record, parsed);
     if (!match) continue;
+    const resolvedPath = path.resolve(record.path);
+    const isArchived = archived.has(resolvedPath);
     matches.push({
       session: {
         id: record.id,
@@ -3106,7 +3513,8 @@ async function searchSessions(rawQuery, sort = "relevance") {
         createdAt: record.createdAt,
         updatedAt: record.updatedAt,
         messageCount: record.messageCount,
-        pinned: pinned.has(path.resolve(record.path)),
+        pinned: !isArchived && pinned.has(resolvedPath),
+        archived: isArchived,
       },
       score: match.score,
       snippet: match.snippet,
@@ -3194,10 +3602,13 @@ async function listSessions(sessionDir) {
           .map((item) => path.resolve(item))
       : [],
   );
+  const archived = new Set(normalizeArchivedSessions(settings.archivedSessions, sessionDir));
   const order = normalizeSessionOrder(settings.sessionOrder, path.resolve(sessionDir));
   const orderIndex = new Map(order.map((item, index) => [item, index]));
   for (const session of sessions) {
-    session.pinned = pinned.has(path.resolve(session.path));
+    const resolvedPath = path.resolve(session.path);
+    session.archived = archived.has(resolvedPath);
+    session.pinned = !session.archived && pinned.has(resolvedPath);
   }
   sessions.sort((left, right) => {
     const pinnedDelta = Number(right.pinned) - Number(left.pinned);
@@ -3209,7 +3620,12 @@ async function listSessions(sessionDir) {
     }
     return String(right.updatedAt).localeCompare(String(left.updatedAt));
   });
-  return sessions.slice(0, 80);
+  const active = sessions.filter((session) => !session.archived).slice(0, 80);
+  const archivedSessions = sessions
+    .filter((session) => session.archived)
+    .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))
+    .slice(0, MAX_ARCHIVED_SESSIONS);
+  return [...active, ...archivedSessions];
 }
 
 async function toggleSessionPin(sessionPath) {
@@ -3243,43 +3659,6 @@ async function rememberLastSession(sessionPath) {
   if (settings.lastSessionPath === target) return;
   settings.lastSessionPath = target;
   await writeDesktopSettings(settings);
-}
-
-async function restoreLastSession(agentProcess) {
-  const paths = await loadRuntimePaths();
-  const root = path.resolve(paths.sessionDir);
-  const settings = await readDesktopSettings();
-  let target = "";
-  if (typeof settings.lastSessionPath === "string") {
-    const candidate = path.resolve(settings.lastSessionPath);
-    if (candidate.startsWith(`${root}${path.sep}`) && fs.existsSync(candidate)) target = candidate;
-  }
-  if (!target) {
-    const sessions = await listSessions(paths.sessionDir);
-    const mostRecent = sessions
-      .slice()
-      .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime())[0];
-    target = mostRecent?.path || "";
-  }
-  if (!target) return;
-  await ensureRuntimePermissionForSession(agentProcess, target).catch(() => {});
-  let applied = target;
-  let response = await agentProcess.call("switch_session", { sessionPath: target }, 30_000).catch(() => null);
-  if (!response?.success) {
-    const sessions = await listSessions(paths.sessionDir);
-    const mostRecent = sessions
-      .slice()
-      .sort((left, right) => new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime())[0];
-    if (mostRecent?.path && path.resolve(mostRecent.path) !== path.resolve(target)) {
-      applied = mostRecent.path;
-      await ensureRuntimePermissionForSession(agentProcess, applied).catch(() => {});
-      response = await agentProcess.call("switch_session", { sessionPath: applied }, 30_000).catch(() => null);
-    }
-  }
-  if (response?.success) {
-    await rememberLastSession(applied);
-    await rememberSessionPermission(applied, agentProcess.runtimePermissionMode).catch(() => {});
-  }
 }
 
 async function importSessionAtPath(sourcePath) {
@@ -3319,23 +3698,95 @@ async function importSessionFile() {
   return importSessionAtPath(picked.filePaths[0]);
 }
 
+async function currentSessionFile(ensure = false) {
+  try {
+    const response = await (ensure ? ensureAgent() : agent)?.call("get_state", {}, 5_000);
+    const sessionFile = response?.data?.sessionFile;
+    return typeof sessionFile === "string" && path.isAbsolute(sessionFile) ? path.resolve(sessionFile) : "";
+  } catch {
+    return "";
+  }
+}
+
 async function deleteSessionFile(sessionPath) {
   const paths = await loadRuntimePaths();
   const root = path.resolve(paths.sessionDir);
   const target = path.resolve(String(sessionPath || ""));
   if (!target.startsWith(`${root}${path.sep}`)) throw new Error("会话文件不在会话目录内");
-  let activeFile = "";
-  try {
-    const response = await ensureAgent().call("get_state", {}, 5_000);
-    activeFile = response?.data?.sessionFile || "";
-  } catch {}
+  const activeFile = await currentSessionFile(true);
   if (activeFile && path.resolve(activeFile) === target) {
     throw new Error("不能删除当前会话，请先切换到其他会话");
   }
   await fsp.unlink(target);
-  await forgetSessionPermission(target).catch(() => {});
+  await removeSessionSnapshots(paths.attachmentsDir, target).catch(() => {});
+  await forgetSessionState([target]).catch(() => {});
   send("sessions:changed", { deleted: target });
   return { ok: true };
+}
+
+async function setSessionArchived(sessionPath, archived) {
+  const paths = await loadRuntimePaths();
+  const root = path.resolve(paths.sessionDir);
+  const target = normalizeSessionArchivePath(sessionPath, root);
+  if (!target) throw new Error("只能归档会话目录内的 .jsonl 文件");
+  if (!fs.existsSync(target)) throw new Error("会话文件不存在");
+  if (Boolean(archived)) {
+    const activeFile = await currentSessionFile(false);
+    if (activeFile && path.resolve(activeFile) === target) {
+      throw new Error("当前会话不能归档，请先切换到其他会话");
+    }
+  }
+  const settings = await readDesktopSettings();
+  const archivedSessions = archiveSession(settings.archivedSessions, target, Boolean(archived), root);
+  if (archivedSessions.length) settings.archivedSessions = archivedSessions;
+  else delete settings.archivedSessions;
+  await writeDesktopSettings(settings);
+  send("sessions:changed", { archived: target, value: Boolean(archived) });
+  return { ok: true, archived: Boolean(archived), count: archivedSessions.length };
+}
+
+async function deleteArchivedSessions() {
+  const paths = await loadRuntimePaths();
+  const root = path.resolve(paths.sessionDir);
+  const settings = await readDesktopSettings();
+  const archivedSessions = normalizeArchivedSessions(settings.archivedSessions, root);
+  if (!archivedSessions.length) {
+    return { ok: true, deleted: 0, missing: 0, skipped: 0, failed: 0, errors: [] };
+  }
+  const activeFile = await currentSessionFile(false);
+  const removed = [];
+  const errors = [];
+  let deleted = 0;
+  let missing = 0;
+  let skipped = 0;
+  for (const target of archivedSessions) {
+    if (activeFile && path.resolve(activeFile) === target) {
+      skipped += 1;
+      continue;
+    }
+    let removedTarget = false;
+    try {
+      await fsp.unlink(target);
+      deleted += 1;
+      removedTarget = true;
+    } catch (error) {
+      if (error?.code === "ENOENT") {
+        missing += 1;
+        removedTarget = true;
+      } else {
+        errors.push(`${path.basename(target)}: ${error?.message || "删除失败"}`);
+      }
+    }
+    if (removedTarget) {
+      removed.push(target);
+      await removeSessionSnapshots(paths.attachmentsDir, target).catch(() => {});
+    }
+  }
+  if (removed.length) {
+    await forgetSessionState(removed);
+    send("sessions:changed", { deleted: removed, bulk: true });
+  }
+  return { ok: true, deleted, missing, skipped, failed: errors.length, errors: errors.slice(0, 3) };
 }
 
 function assertRunner() {
@@ -3349,6 +3800,7 @@ function assertRunner() {
 class AgentProcess {
   constructor() {
     this.child = null;
+    this.cwd = null;
     this.stdoutBuffer = "";
     this.pending = new Map();
     this.status = "idle";
@@ -3393,14 +3845,19 @@ class AgentProcess {
       this.resolveReady = resolve;
     });
     const desktopSettings = await readDesktopSettings();
+    const paths = await loadRuntimePaths();
+    const targetCwd = this.cwd || paths.defaultWorkspaceDir;
+    await fsp.mkdir(targetCwd, { recursive: true });
+    this.cwd = targetCwd;
     const runtimeArgs = [runnerPath, "--mode", "rpc"];
-    if (desktopSettings.projectTrust === "trust") {
+    const trust = await getProjectTrustState(targetCwd);
+    if (trust.mode === "trust") {
       runtimeArgs.push("--approve");
     } else {
       runtimeArgs.push("--no-approve");
     }
     const permissionMode = normalizePermissionMode(
-      this.runtimePermissionMode || permissionModeFromSettings(desktopSettings),
+      this.runtimePermissionMode || projectPermissionMode(desktopSettings, targetCwd),
     );
     this.runtimePermissionMode = permissionMode;
     runtimeArgs.push(...permissionRuntimeArgs(permissionMode));
@@ -3419,14 +3876,14 @@ class AgentProcess {
         coreCacheRoot: packagedLayout.coreCacheRoot,
       });
       child = spawn(plan.command, plan.args, {
-        cwd: repoRoot,
+        cwd: targetCwd,
         env: plan.env,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
     } else {
       child = spawn(nodeExecutable, runtimeArgs, {
-        cwd: repoRoot,
+        cwd: targetCwd,
         env: runtimeEnv,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
@@ -3737,6 +4194,7 @@ async function createWindow() {
   const isMac = process.platform === "darwin";
   const saved = await loadSavedWindowState();
   await loadZoomFactor();
+  await loadDensity();
   const windowOptions = {
     width: saved.width || DEFAULT_WINDOW_SIZE.width,
     height: saved.height || DEFAULT_WINDOW_SIZE.height,
@@ -3876,7 +4334,9 @@ function openPanelWindow(kind) {
 
   win.setMenuBarVisibility(false);
   const initialTheme = nativeTheme.shouldUseDarkColors ? "dark" : "light";
-  win.loadFile(path.join(__dirname, "renderer", "panel.html"), { query: { kind, theme: initialTheme } });
+  win.loadFile(path.join(__dirname, "renderer", "panel.html"), {
+    query: { kind, theme: initialTheme, density: appDensity },
+  });
   applyZoomToWindow(win);
   win.webContents.on("did-finish-load", () => applyZoomToWindow(win));
   win.once("ready-to-show", () => {
@@ -3900,14 +4360,22 @@ function openPanelWindow(kind) {
 
 ipcMain.handle("app:info", async () => {
   const paths = await loadRuntimePaths();
+  const workspacePath = currentWorkspacePath();
   return {
     ...paths,
     repoRoot,
+    workspacePath,
+    projectPromptTemplatesDir: path.join(workspacePath, ".pi", "prompts"),
+    projectExtensionsDir: path.join(workspacePath, ".pi", "extensions"),
+    projectNpmDir: path.join(workspacePath, ".pi", "npm"),
+    projectSettingsPath: path.join(workspacePath, ".pi", "settings.json"),
+    projectMcpPath: path.join(workspacePath, ".pi", "mcp.json"),
     platform: process.platform,
     electron: process.versions.electron,
     node: process.versions.node,
     version: app.getVersion(),
     packaged: app.isPackaged,
+    uiDensity: appDensity,
   };
 });
 
@@ -3960,6 +4428,8 @@ ipcMain.handle("app:copy-text", async (_event, text) => {
 
 ipcMain.handle("app:get-zoom", () => ({ factor: appZoomFactor }));
 ipcMain.handle("app:set-zoom", async (_event, factor) => ({ factor: await setAppZoomFactor(factor) }));
+ipcMain.handle("app:get-density", () => ({ density: appDensity }));
+ipcMain.handle("app:set-density", async (_event, value) => ({ density: await setAppDensity(value) }));
 ipcMain.handle("app:quit", async () => {
   // Ack first, then quit through the existing before-quit cleanup path.
   setImmediate(() => app.quit());
@@ -3983,6 +4453,8 @@ ipcMain.handle("sessions:order", async () => getSessionOrder());
 ipcMain.handle("sessions:set-order", async (_event, items) => setSessionOrder(items));
 ipcMain.handle("sessions:search", async (_event, query, sort) => searchSessions(query, sort));
 ipcMain.handle("sessions:delete", async (_event, sessionPath) => deleteSessionFile(sessionPath));
+ipcMain.handle("sessions:archive", async (_event, sessionPath, archived) => setSessionArchived(sessionPath, archived));
+ipcMain.handle("sessions:delete-archived", async () => deleteArchivedSessions());
 ipcMain.handle("sessions:pin", async (_event, sessionPath) => toggleSessionPin(sessionPath));
 ipcMain.handle("sessions:import", async () => importSessionFile());
 ipcMain.handle("sessions:import-path", async (_event, sourcePath) => importSessionAtPath(sourcePath));
@@ -3998,6 +4470,7 @@ ipcMain.handle("resources:create-skill", async (_event, input) => createSkillDat
 ipcMain.handle("resources:import-skill", async (_event, sourcePath) => importSkillData(sourcePath));
 ipcMain.handle("resources:delete-skill", async (_event, id) => deleteSkillData(id));
 ipcMain.handle("resources:mcp", async (_event, scope) => listMcpServers(scope));
+ipcMain.handle("resources:mcp-live-status", async () => readLiveMcpStatus());
 ipcMain.handle("resources:mcp-start", async (_event, id, scope, inputs) => installCatalogMcp(id, scope, inputs));
 ipcMain.handle("resources:mcp-save", async (_event, input, scope) => saveMcpServer(input, scope));
 ipcMain.handle("resources:mcp-delete", async (_event, name, scope) => deleteMcpServer(name, scope));
@@ -4021,8 +4494,26 @@ ipcMain.handle("resources:remove-package", async (_event, input) => removePackag
 ipcMain.handle("resources:update-package", async (_event, input) => updatePackageData(input));
 ipcMain.handle("config:get-workspace", async () => getWorkspaceConfig());
 ipcMain.handle("config:set-domain", async (_event, domain) => setWorkspaceDomain(domain));
-ipcMain.handle("config:get-project-trust", async () => getProjectTrustState());
-ipcMain.handle("config:set-project-trust", async (_event, mode) => setProjectTrustState(mode));
+ipcMain.handle("config:get-project-trust", async (_event, workspacePath) =>
+  getProjectTrustState(typeof workspacePath === "string" && workspacePath ? workspacePath : undefined),
+);
+ipcMain.handle("config:set-project-trust", async (_event, mode, workspacePath) =>
+  setProjectTrustState(
+    mode,
+    typeof workspacePath === "string" && workspacePath ? workspacePath : undefined,
+  ),
+);
+ipcMain.handle("projects:list", async () => projectRegistryState());
+ipcMain.handle("projects:add", async (_event, workspacePath, label) => addProjectState(workspacePath, label));
+ipcMain.handle("projects:rename", async (_event, workspacePath, label) => renameProjectState(workspacePath, label));
+ipcMain.handle("projects:remove", async (_event, workspacePath) => removeProjectState(workspacePath));
+ipcMain.handle("projects:rebind", async (_event, workspacePath, nextWorkspacePath) =>
+  rebindProjectState(workspacePath, nextWorkspacePath),
+);
+ipcMain.handle("projects:reorder", async (_event, pathsInOrder) => reorderProjectState(pathsInOrder));
+ipcMain.handle("projects:pin", async (_event, workspacePath, pinned) => pinProjectState(workspacePath, pinned));
+ipcMain.handle("projects:archive", async (_event, workspacePath, archived) => archiveProjectState(workspacePath, archived));
+ipcMain.handle("projects:restore", async (_event, pathsInOrder) => restoreProjectsState(pathsInOrder));
 ipcMain.handle("project:read", async (_event, targetPath) => readProjectFile(targetPath));
 ipcMain.handle("project:changes", async () => listProjectChanges());
 ipcMain.handle("panel:open", async (_event, kind) => openPanelWindow(kind));
@@ -4066,10 +4557,7 @@ ipcMain.handle("config:set-model-thinking-default", async (_event, reference, le
 ipcMain.handle("agent:start", async () => {
   await ensureDefaultThinkingLevels().catch(() => {});
   const agentProcess = ensureAgent();
-  const alreadyRunning = Boolean(agentProcess.child);
-  const result = await agentProcess.start();
-  if (!alreadyRunning) await restoreLastSession(agentProcess).catch(() => {});
-  return result;
+  return agentProcess.start();
 });
 ipcMain.handle("agent:stop", async () => {
   if (agent) await agent.stop();
@@ -4079,7 +4567,14 @@ ipcMain.handle("agent:reload", async () => {
   await restartAgentPreservingSession(true);
   return { ok: true };
 });
-ipcMain.handle("agent:get-state", async () => ensureAgent().call("get_state", {}, 5_000));
+ipcMain.handle("agent:get-state", async () => {
+  const agentProcess = ensureAgent();
+  const response = await agentProcess.call("get_state", {}, 5_000);
+  if (response?.success) {
+    return { ...response, data: { ...response.data, cwd: agentProcess.cwd || "" } };
+  }
+  return response;
+});
 ipcMain.handle("agent:get-messages", async () => ensureAgent().call("get_messages", {}, 5_000));
 ipcMain.handle("agent:last-assistant-text", async () => {
   const response = await ensureAgent().call("get_last_assistant_text", {}, 5_000);
@@ -4089,7 +4584,7 @@ ipcMain.handle("agent:last-assistant-text", async () => {
   }
   return response;
 });
-ipcMain.handle("agent:new-session", async () => newSessionWithPermission());
+ipcMain.handle("agent:new-session", async (_event, workspacePath) => newSessionWithPermission(workspacePath));
 ipcMain.handle("agent:switch-session", async (_event, sessionPath) => {
   if (typeof sessionPath !== "string" || !sessionPath) {
     return { type: "response", command: "switch_session", success: false, error: "Missing session path" };
@@ -4132,12 +4627,13 @@ ipcMain.handle("agent:fork", async (_event, entryId) => {
   if (response?.success) send("sessions:changed", { reason: "fork" });
   return response;
 });
-ipcMain.handle("agent:navigate-tree", async (_event, entryId) => {
+ipcMain.handle("agent:navigate-tree", async (_event, entryId, options = {}) => {
   const value = String(entryId || "").trim();
   if (!value) {
     return { type: "response", command: "navigate_tree", success: false, error: "缺少树节点 entryId" };
   }
-  const response = await ensureAgent().call("navigate_tree", { targetId: value }, 60_000);
+  const request = buildNavigateTreeRequest(value, options);
+  const response = await ensureAgent().call("navigate_tree", request, 120_000);
   if (response?.success) {
     send("sessions:changed", { reason: "navigate" });
     const editorText = String(response.data?.editorText || "");
@@ -4255,6 +4751,10 @@ ipcMain.handle("agent:share", async () => {
   shareInFlight = true;
   let tempDir = null;
   try {
+    const paths = await loadRuntimePaths();
+    const settings = await readJsonObject(paths.settingsPath, "settings.json");
+    const plan = sharePlanForDestination(settings.sessionShareDestination);
+    if (!plan.ok) throw new Error(plan.error);
     tempDir = await fsp.mkdtemp(path.join(app.getPath("temp"), "pispider-share-"));
     const requestedHtmlPath = path.join(tempDir, "session.html");
     await assertGhReady();
@@ -4270,7 +4770,12 @@ ipcMain.handle("agent:share", async () => {
       type: "response",
       command: "share",
       success: true,
-      data: { ...result, transport: "gist", private: true },
+      data: {
+        ...result,
+        transport: plan.transport,
+        destination: plan.destination,
+        private: true,
+      },
     };
   } catch (error) {
     return {
@@ -4469,26 +4974,9 @@ ipcMain.handle("shell:open-external", async (_event, url) => {
     await shell.openExternal(url);
   }
 });
-const FILE_SEARCH_IGNORES = new Set([
-  ".git",
-  ".hg",
-  ".svn",
-  "node_modules",
-  "dist",
-  "build",
-  "out",
-  "coverage",
-  ".next",
-  ".cache",
-  ".turbo",
-  ".venv",
-  "venv",
-  "__pycache__",
-]);
-
-async function runGit(args) {
+async function runGit(args, cwd = currentWorkspacePath()) {
   try {
-    const result = await execFileAsync("git", ["-C", repoRoot, ...args], {
+    const result = await execFileAsync("git", ["-C", cwd, ...args], {
       windowsHide: true,
       timeout: 5_000,
       maxBuffer: 2 * 1024 * 1024,
@@ -4503,9 +4991,9 @@ async function runGit(args) {
   }
 }
 
-async function listRecentProjectFiles(limit = 40) {
+async function listRecentProjectFiles(limit = 40, root = currentWorkspacePath()) {
   const files = [];
-  const queue = [{ dir: repoRoot, depth: 0 }];
+  const queue = [{ dir: root, depth: 0 }];
   let visited = 0;
   while (queue.length && visited < 5000) {
     const { dir, depth } = queue.shift();
@@ -4529,7 +5017,7 @@ async function listRecentProjectFiles(limit = 40) {
       try {
         const stat = await fsp.stat(absolute);
         if (stat.size > 2 * 1024 * 1024) continue;
-        files.push({ path: path.relative(repoRoot, absolute).split(path.sep).join("/"), mtimeMs: stat.mtimeMs, size: stat.size });
+        files.push({ path: path.relative(root, absolute).split(path.sep).join("/"), mtimeMs: stat.mtimeMs, size: stat.size });
       } catch {}
     }
   }
@@ -4539,9 +5027,10 @@ async function listRecentProjectFiles(limit = 40) {
 }
 
 async function listProjectChanges() {
-  const status = await runGit(["status", "--porcelain=v1", "--untracked-files=all"]);
+  const workspacePath = currentWorkspacePath();
+  const status = await runGit(["status", "--porcelain=v1", "--untracked-files=all"], workspacePath);
   if (status.ok) {
-    const branch = (await runGit(["rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim();
+    const branch = (await runGit(["rev-parse", "--abbrev-ref", "HEAD"], workspacePath)).stdout.trim();
     const files = status.stdout
       .split(/\r?\n/)
       .filter(Boolean)
@@ -4555,7 +5044,7 @@ async function listProjectChanges() {
       .filter((file) => file.path);
     return { source: "git", branch, files };
   }
-  return { source: "recent", files: await listRecentProjectFiles() };
+  return { source: "recent", files: await listRecentProjectFiles(40, workspacePath) };
 }
 
 
@@ -4602,6 +5091,73 @@ async function searchProjectFiles(root, query, limit) {
     .slice(0, limit);
 }
 
+async function searchProjectFileContents(root, query, limit = 10) {
+  const needle = String(query || "").trim();
+  if (needle.length < 2) return [];
+  try {
+    const result = await execFileAsync(
+      "git",
+      ["-C", root, "grep", "--untracked", "-n", "-I", "-i", "-F", "--no-color", "--max-count=1", "--", needle],
+      { windowsHide: true, timeout: 4_000, maxBuffer: 1024 * 1024 },
+    );
+    const matches = parseGitGrepOutput(result.stdout, needle, limit);
+    if (matches.length) return matches;
+  } catch (error) {
+    const matches = parseGitGrepOutput(error?.stdout, needle, limit);
+    if (matches.length) return matches;
+    if (error?.code === 1 && !String(error?.stderr || "").trim()) return [];
+  }
+  return scanProjectFileContents(root, needle, limit);
+}
+
+async function scanProjectFileContents(root, query, limit = 10) {
+  const results = [];
+  const queue = [{ dir: root, depth: 0 }];
+  let visited = 0;
+  let readable = 0;
+  const needle = String(query || "").toLowerCase();
+  while (queue.length && results.length < limit && visited < 3000 && readable < 300) {
+    const { dir, depth } = queue.shift();
+    if (depth > 8) continue;
+    let entries;
+    try {
+      entries = await fsp.readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (visited >= 3000 || readable >= 300 || results.length >= limit) break;
+      if (entry.isDirectory()) {
+        if (FILE_SEARCH_IGNORES.has(entry.name) || entry.name.startsWith(".")) continue;
+        queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      visited += 1;
+      const absolute = path.join(dir, entry.name);
+      let stat;
+      try {
+        stat = await fsp.stat(absolute);
+      } catch {
+        continue;
+      }
+      if (stat.size > 512 * 1024) continue;
+      readable += 1;
+      try {
+        const snippet = contentSnippetFromBuffer(await fsp.readFile(absolute), needle);
+        if (!snippet) continue;
+        results.push({
+          path: path.relative(root, absolute).split(path.sep).join("/"),
+          line: snippet.line,
+          preview: snippet.preview,
+          kind: "content",
+        });
+      } catch {}
+    }
+  }
+  return results;
+}
+
 ipcMain.handle("files:search", async (_event, query, cwd) => {
   const requestedRoot = typeof cwd === "string" && path.isAbsolute(cwd) ? cwd : repoRoot;
   let root = requestedRoot;
@@ -4611,28 +5167,90 @@ ipcMain.handle("files:search", async (_event, query, cwd) => {
   } catch {
     root = repoRoot;
   }
-  const files = await searchProjectFiles(root, query, 30);
+  const needle = String(query || "").trim();
+  const [pathMatches, contentMatches] = await Promise.all([
+    searchProjectFiles(root, needle, 20),
+    searchProjectFileContents(root, needle, 10),
+  ]);
+  const pathSet = new Set(pathMatches);
+  const files = [
+    ...pathMatches.map((file) => ({ path: file, preview: "", kind: "path" })),
+    ...contentMatches.filter((match) => !pathSet.has(match.path)),
+  ];
   return { root, files };
 });
+const IMAGE_MIME_BY_EXTENSION = new Map([
+  [".png", "image/png"],
+  [".jpg", "image/jpeg"],
+  [".jpeg", "image/jpeg"],
+  [".gif", "image/gif"],
+  [".webp", "image/webp"],
+  [".bmp", "image/bmp"],
+]);
+
+function imageMimeForPath(filePath) {
+  return IMAGE_MIME_BY_EXTENSION.get(path.extname(filePath).toLowerCase()) || "";
+}
+
+ipcMain.handle("files:attachment-info", async (_event, paths) => {
+  const list = Array.isArray(paths) ? paths.slice(0, 16) : [];
+  const items = await Promise.all(
+    list.map(async (filePath) => {
+      if (typeof filePath !== "string" || !filePath.trim()) return null;
+      try {
+        const stat = await fsp.stat(filePath);
+        const isFile = stat.isFile();
+        const mimeType = isFile ? imageMimeForPath(filePath) : "";
+        return {
+          path: filePath,
+          name: path.basename(filePath),
+          size: stat.size,
+          isDirectory: stat.isDirectory(),
+          isFile,
+          isImage: Boolean(mimeType),
+          mimeType,
+        };
+      } catch (error) {
+        return {
+          path: filePath,
+          name: path.basename(filePath),
+          error: error.message,
+        };
+      }
+    }),
+  );
+  return items.filter(Boolean);
+});
+ipcMain.handle("files:snapshot-attachments", async (_event, paths, sessionFile) => {
+  const runtime = await loadRuntimePaths();
+  try {
+    const result = await snapshotAttachmentFiles(
+      Array.isArray(paths) ? paths.slice(0, MAX_SNAPSHOT_FILES) : [],
+      {
+        rootDir: runtime.attachmentsDir,
+        sessionFile: typeof sessionFile === "string" ? sessionFile : "",
+      },
+    );
+    return { ok: true, ...result };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error.message || "无法创建附件快照",
+      failedPaths: Array.isArray(error.failedPaths) ? error.failedPaths : [],
+    };
+  }
+});
 ipcMain.handle("files:read-images", async (_event, paths) => {
-  const imageMime = new Map([
-    [".png", "image/png"],
-    [".jpg", "image/jpeg"],
-    [".jpeg", "image/jpeg"],
-    [".gif", "image/gif"],
-    [".webp", "image/webp"],
-    [".bmp", "image/bmp"],
-  ]);
   const list = Array.isArray(paths) ? paths.slice(0, 4) : [];
   const images = await Promise.all(
     list.map(async (filePath) => {
       if (typeof filePath !== "string") return null;
-      const mimeType = imageMime.get(path.extname(filePath).toLowerCase());
+      const mimeType = imageMimeForPath(filePath);
       if (!mimeType) return null;
       try {
         const data = await fsp.readFile(filePath);
         if (data.length > 20 * 1024 * 1024) return null;
-        return { name: path.basename(filePath), mimeType, data: data.toString("base64") };
+        return { name: path.basename(filePath), mimeType, data: data.toString("base64"), path: filePath };
       } catch {
         return null;
       }
@@ -4656,18 +5274,36 @@ ipcMain.handle("dialog:pick-directory", async () => {
   });
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
+ipcMain.handle("dialog:pick-workspace", async () => {
+  if (!mainWindow) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "选择工作区文件夹",
+    buttonLabel: "使用此文件夹",
+    properties: ["openDirectory"],
+  });
+  return result.canceled ? null : result.filePaths[0] ?? null;
+});
+ipcMain.handle("dialog:pick-project-directory", async () => {
+  if (!mainWindow) return null;
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "重新绑定项目目录",
+    buttonLabel: "使用此目录",
+    properties: ["openDirectory"],
+  });
+  return result.canceled ? null : result.filePaths[0] ?? null;
+});
 ipcMain.handle("project:pick-file", async () => {
   if (!mainWindow) return null;
   const result = await dialog.showOpenDialog(mainWindow, {
     title: "选择代码文件",
-    defaultPath: repoRoot,
+    defaultPath: currentWorkspacePath(),
     properties: ["openFile"],
   });
   return result.canceled ? null : result.filePaths[0] ?? null;
 });
 ipcMain.handle("shell:open-path", async (_event, targetPath) => {
   if (typeof targetPath === "string" && targetPath) {
-    const resolved = path.isAbsolute(targetPath) ? targetPath : path.resolve(repoRoot, targetPath);
+    const resolved = path.isAbsolute(targetPath) ? targetPath : path.resolve(currentWorkspacePath(), targetPath);
     const error = await shell.openPath(resolved);
     if (error) throw new Error(error);
   }
@@ -4694,6 +5330,8 @@ app.whenReady().then(async () => {
   nativeTheme.themeSource = "light";
   await loadCustomTheme();
   await createWindow();
+  const runtime = await loadRuntimePaths();
+  pruneAttachmentSnapshots(runtime.attachmentsDir).catch(() => {});
   updateManager = createUpdateManager({
     app,
     autoUpdater,
