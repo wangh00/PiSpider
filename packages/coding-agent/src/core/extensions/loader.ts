@@ -522,7 +522,10 @@ function createExtensionAPI(
 				throw new Error(`MCP status subscription from extension "${extension.path}" must be a function.`);
 			}
 			runtime.mcpStatusProviders.add(provider);
-			if (subscribe) runtime.mcpStatusSubscriptions.add(subscribe);
+			if (subscribe) {
+				runtime.mcpStatusSubscriptions.add(subscribe);
+				runtime.onMcpStatusSubscriptionAdded?.(subscribe);
+			}
 		},
 
 		registerVirtualModel<TState>(model: ExtensionVirtualModel<TState>) {

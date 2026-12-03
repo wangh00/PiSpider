@@ -2287,6 +2287,8 @@ export interface ExtensionRuntimeState {
 	mcpStatusProviders: Set<McpStatusProvider>;
 	/** Change notifications for the providers above, registered by the same extensions. */
 	mcpStatusSubscriptions: Set<McpStatusSubscription>;
+	/** Set by the runner so a subscription registered while listeners exist attaches immediately. */
+	onMcpStatusSubscriptionAdded?: (subscription: McpStatusSubscription) => void;
 	registerVirtualModel: (definition: VirtualModelDefinition, extensionPath?: string) => void;
 	unregisterVirtualModel: (provider: string, id: string) => void;
 }

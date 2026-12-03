@@ -64,6 +64,7 @@ import type {
 	LoadExtensionsResult,
 	MarkdownTransformer,
 	McpLiveStatus,
+	McpStatusSubscription,
 	MessageEndEvent,
 	MessageEndEventResult,
 	MessageRenderer,
@@ -392,7 +393,7 @@ export class ExtensionRunner {
 	/** Session listeners waiting for MCP live state changes. */
 	private readonly mcpStatusListeners = new Set<(status: McpLiveStatus) => void>();
 	/** Unsubscribers of the change subscriptions attached for the listeners above. */
-	private readonly mcpStatusUnsubscribers = new Set<() => void>();
+	private readonly mcpStatusUnsubscribers = new Map<McpStatusSubscription, () => void>();
 	private mcpStatusNotificationQueued = false;
 	private newSessionHandler: NewSessionHandler = async () => ({ cancelled: false });
 	private forkHandler: ForkHandler = async () => ({ cancelled: false });
@@ -419,6 +420,8 @@ export class ExtensionRunner {
 		this.runtime.reportError = (error) => {
 			if (!this.staleMessage) this.emitError(error);
 		};
+		// A provider registered after the first listener must still reach it.
+		this.runtime.onMcpStatusSubscriptionAdded = (subscription) => this.attachMcpStatusSubscription(subscription);
 		this.uiContext = noOpUIContext;
 		this.cwd = cwd;
 		this.sessionManager = sessionManager;
@@ -669,10 +672,8 @@ export class ExtensionRunner {
 	 */
 	subscribeMcpStatus(listener: (status: McpLiveStatus) => void): () => void {
 		this.mcpStatusListeners.add(listener);
-		if (this.mcpStatusListeners.size === 1) {
-			for (const subscription of this.runtime.mcpStatusSubscriptions) {
-				this.mcpStatusUnsubscribers.add(subscription(() => this.queueMcpStatusNotification()));
-			}
+		for (const subscription of this.runtime.mcpStatusSubscriptions) {
+			this.attachMcpStatusSubscription(subscription);
 		}
 		let active = true;
 		return () => {
@@ -681,6 +682,16 @@ export class ExtensionRunner {
 			this.mcpStatusListeners.delete(listener);
 			if (this.mcpStatusListeners.size === 0) this.detachMcpStatusSubscriptions();
 		};
+	}
+
+	/** Attach one provider subscription while listeners exist; idempotent per subscription. */
+	private attachMcpStatusSubscription(subscription: McpStatusSubscription): void {
+		if (this.mcpStatusListeners.size === 0) return;
+		if (this.mcpStatusUnsubscribers.has(subscription)) return;
+		this.mcpStatusUnsubscribers.set(
+			subscription,
+			subscription(() => this.queueMcpStatusNotification()),
+		);
 	}
 
 	private queueMcpStatusNotification(): void {
@@ -695,7 +706,7 @@ export class ExtensionRunner {
 	}
 
 	private detachMcpStatusSubscriptions(): void {
-		for (const unsubscribe of this.mcpStatusUnsubscribers) unsubscribe();
+		for (const unsubscribe of this.mcpStatusUnsubscribers.values()) unsubscribe();
 		this.mcpStatusUnsubscribers.clear();
 	}
 
