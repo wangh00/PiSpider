@@ -1,6 +1,6 @@
 # 桌面端运行时契约与 Pi 架构同步
 
-更新时间：2026-11-16
+更新时间：2026-11-24
 
 本文回答两个问题：
 
@@ -33,23 +33,29 @@ CI / 功能清单见 [desktop-status.md](desktop-status.md)，CLI 与桌面差�
 | MCP 配置增删改、启停、逐工具启停、检查 | `resources:mcp-*` | 桌面直接读写 `agent/mcp.json` 或 `.pi/mcp.json`，并自行做 MCP 握手探测；逐工具列表写入 `toolExposure`，未勾选为 `hidden`；`resources:mcp-check` 传空名称时检查当前作用域全部服务器 | 桌面本地适配 |
 | MCP 登录 / 登出 / 单服务器热重连 | `resources:mcp-command` | RPC `prompt("/mcp login|logout|reconnect <name>")`；调用前用能力探测结果做命令门禁 | Pi MCP 扩展命令 + 桌面能力门禁 |
 | MCP 命令状态跨窗口同步 | `mcp:command-state` | 主进程在 `runMcpServerCommand` 前后广播 `pending` / `sent` / `error`；主窗口显示横幅并可跳到 MCP 窗口 | 桌面本地事件，不属于 RPC 契约 |
-| 应用级缩放 | `app:get-zoom`、`app:set-zoom` | 主进程维护 0.7–1.4 的 `zoomFactor`，应用到全部窗口并写入 `desktop.json`；启动时恢复 | 桌面本地适配 |
-| 环境诊断 | `system:diagnostics` | 并行执行 Pi core CLI 的 `--version`、`auth check --json`、`list`；叠加 Node / Electron、配置文件存在性、项目信任和权限；不暴露凭据内容 | Pi CLI + 桌面本地汇总 |
+| MCP 待处理摘要 | `resources:mcp-live-status` | 主进程调用 `readLiveMcpStatus()` 读取 runtime `mcp_status` 快照，返回 `servers / errors`；状态弹层打开时异步读取 live，不阻塞首帧；Agent 未运行时返回空数组，界面回退配置层错误 | 桌面本地适配，读 Pi RPC 快照 |
+| 应用级缩放 / 密度 | `app:get-zoom`、`app:set-zoom`、`app:get-density`、`app:set-density` | 主进程维护 0.7–1.4 的 `zoomFactor` 与 `uiDensity`（`comfortable` / `compact`），应用到全部窗口并写入 `desktop.json`；启动时恢复，密度变更广播 `ui:density-changed` | 桌面本地适配 |
+| 环境诊断 | `system:diagnostics` | 并行执行 Pi core CLI 的 `--version`、`auth check --json`、`list`；叠加 Node / Electron、配置文件存在性、当前工作区项目信任和权限；不暴露凭据内容 | Pi CLI + 桌面本地汇总 |
 | 规则 / 技能 / 提示词 / 领域 | `resources:*`、`config:set-domain` | 动态导入 `packages/pispider/src/*.js`，读写 `$PISPIDER_HOME` | PiSpider 产品层 |
 | Pi 提示模板 | `resources:list-prompt-templates`、`resources:read-prompt-template`、`resources:create-prompt-template`、`resources:update-prompt-template`、`resources:delete-prompt-template` | 动态导入 `prompt-templates.js`，读写 `agent/prompts` 和项目 `.pi/prompts`；命令名来自文件名，重载 Agent 后由 Pi `get_commands` 暴露为 `source: "prompt"` | Pi 文件约定 + PiSpider 产品层 |
 | Pi 扩展清单 / 启停 | `resources:extensions`、`resources:toggle-extension` | 动态导入 `extensions.js`，扫描 `agent/extensions` 与 `.pi/extensions`，读取 `settings.json.extensions` 的 `+path` / `-path` / `!pattern` / `-builtin:<name>`；启停写回对应 settings，重载 Agent 后生效 | Pi 资源约定 + PiSpider 产品层 |
 | Pi package 清单 / 安装 / 更新 / 移除 | `resources:install-package`、`resources:remove-package`、`resources:update-package` | 清单来自用户级 / 项目级 `settings.json.packages`；命令直接执行 Pi core CLI（不经 `run-pispider.mjs` 的 `-e` 参数），项目级要求项目已信任并写 `.pi/settings.json` | Pi package CLI + PiSpider 产品层 |
 | 模型配置 / 凭据 / 自定义 provider | `config:get-model`、`config:save-model`、`config:test-*` | 桌面直接写 `agent/auth.json`、`settings.json`、`models.json` | 桌面本地适配（风险区） |
 | Provider OAuth 登录 / 登出 | `config:oauth-login`、`config:oauth-cancel`、`config:oauth-prompt`、`config:oauth-logout` | 主进程启动 `oauth-bridge.mjs`，调用 Pi 公开的 `ModelRuntime.login/logout`；`auth_url` / `device_code` / `prompt` / `progress` 通过 `auth:oauth-event` 发给设置窗口；成功后重启 runtime 并恢复当前会话 | Pi 公开 auth API + 桌面桥接 |
-| 项目信任 / 会话权限 | `config:get-project-trust`、`config:set-permission` | `$PISPIDER_HOME/agent/desktop.json` 的 `projectTrust`、`projectPermissions`、`sessionPermissions` | 桌面本地状态 |
+| 项目信任 / 会话权限 | `config:get-project-trust`、`config:set-permission` | `$PISPIDER_HOME/agent/desktop.json` 的 `projectTrust`（按工作区路径索引的对象 map）、`projectPermissions`、`sessionPermissions`；`config:get-project-trust` 可传工作区路径，空值取当前工作区 | 桌面本地状态 |
+| 项目树注册表 | `projects:list`、`projects:add`、`projects:rename`、`projects:remove`、`projects:rebind`、`projects:reorder`、`projects:restore`、`projects:pin`、`projects:archive` | `desktop.json` 的 `projects` / `hiddenProjects` / `pinnedProjects` / `archivedProjects`，项目项 `{path,label}`，重绑后额外保存 `aliases`（旧路径）；路径归一化、去重、排序、置顶、归档、单条 / 整体恢复和重绑由 `project-registry.cjs` 纯函数处理；`projects:archive` 拒绝默认空间和当前活动工作区；`projects:list` 附加 `aliases`、`missing`、`pinnedProjects` 与 `archivedProjects`；`dialog:pick-project-directory` 只用于重绑目录选择 | 桌面本地状态 |
 | 会话置顶 | `sessions:pin` | `desktop.json` 的 `pinnedSessions` | 桌面本地状态 |
-| 会话搜索 | `sessions:search` | 主进程递归扫描 `sessions/`，解析会话 JSONL 的 `session` / `session_info` / `message` 条目；匹配标题、ID、cwd、user / assistant 正文，支持 `re:` 正则、多 token、`relevance` / `recent` 排序；单文件 8 MB、最多 80 条 | 桌面本地适配，不复制 Pi 会话结构 |
+| 会话归档 | `sessions:archive` | `desktop.json` 的 `archivedSessions`，只保存 `sessions/` 内规范化 `.jsonl` 绝对路径，上限 500；当前打开会话拒绝归档；归档期间 `listSessions()` 返回 `pinned:false`，取消归档保留原置顶记录 | 桌面本地状态 |
+| 会话搜索 | `sessions:search` | 主进程递归扫描 `sessions/`，解析会话 JSONL 的 `session` / `session_info` / `message` 条目；匹配标题、ID、cwd、user / assistant 正文，支持 `re:` 正则、多 token、`relevance` / `recent` 排序；单文件 8 MB、最多 80 条；结果带 `archived` 标记 | 桌面本地适配，不复制 Pi 会话结构 |
 | 主窗口位置 / 尺寸 / 最大化 | 无单独 IPC，主进程内部 | `desktop.json` 的 `windowState`；启动读取，`resize` / `move` / `maximize` / `unmaximize` 250ms 防抖写回，关闭时同步补写 | 桌面本地状态 |
 | 单实例窗口 | 无单独 IPC，主进程内部 | `app.requestSingleInstanceLock()`；第二实例聚焦已有窗口，没有窗口时重建 | 桌面本地能力 |
-| 启动恢复上次会话 | `agent:start` | 首次启动后读 `desktop.json` 的 `lastSessionPath`，失效时取最近更新的已保存会话，再 RPC `switch_session`；启动参数先按该会话的 `sessionPermissions` 决定，切换会话和每轮 `agent_settled` 后更新路径与权限映射 | 桌面本地状态 + Pi RPC |
+| 启动工作区 | `agent:start`、`agent:new-session` | 启动默认在 `$PISPIDER_HOME/workspace` 创建新任务，不再读 `lastSessionPath` 恢复会话；`agent:new-session` 接收目标目录并校验，cwd 或权限变化时重启 runtime；`agent:get-state` 返回主进程 cwd；切换会话和每轮 `agent_settled` 后更新路径与权限映射 | 桌面本地状态 + Pi RPC |
+| 工作区元信息 | `app:info` | 返回 `workspacePath`、`projectPromptTemplatesDir`、`projectExtensionsDir`、`projectNpmDir`、`projectSettingsPath`、`projectMcpPath`，主窗口与二次窗口在 `workspace:changed` 后重新读取 | 桌面本地状态 |
 | 会话跨目录恢复 | `sessions:import` | `dialog` 选文件 → 校验 → 复制到 `sessions/` → RPC `switch_session` | 桌面本地适配 + Pi RPC |
-| 当前会话删除 | `sessions:delete` | 主进程校验路径后删非当前 `.jsonl` | 桌面本地适配 |
+| 当前会话删除 | `sessions:delete` | 主进程校验路径后删除非当前 `.jsonl`，并清理 `pinnedSessions` / `sessionOrder` / `sessionPermissions` / `archivedSessions` 与附件快照；当前会话始终拒绝 | 桌面本地适配 |
+| 归档会话批量永久删除 | `sessions:delete-archived` | 只处理 `archivedSessions` 中的路径，逐条 `unlink`；当前会话跳过，`ENOENT` 计 missing，其他失败保留归档记录并返回错误；成功路径同步清理置顶 / 手动序 / 权限 / 附件快照 / 归档记录 | 桌面本地适配 |
 | 项目文件 / 更改 / shell / 浏览器 | `project:*`、`shell:*`、`browser:*` | 桌面主进程 | 桌面本地能力 |
+| 输入区附件 | `dialog:pick-files`、`files:attachment-info`、`files:read-images`、`files:snapshot-attachments` | 主进程读取本地文件元信息、拦截文件夹、读取图片 base64；发送前把文件复制到 `agent/attachments/<session-hash>/<batch>/`，renderer 用快照路径生成 prompt；`preload` 通过 `webUtils.getPathForFile()` 解析拖入 / 粘贴文件路径；图片走 RPC `prompt.images`。快照按 7 天 mtime 清理，删除会话时清对应目录。 | 桌面本地适配 + Pi RPC |
 
 原则：
 
@@ -66,7 +72,7 @@ CI / 功能清单见 [desktop-status.md](desktop-status.md)，CLI 与桌面差�
 
 本轮已做：
 
-- `desktop.json` 的项目信任、权限、置顶统一走 `writeDesktopSettings()`，内部使用临时文件 + rename 原子写。
+- `desktop.json` 的项目注册表、项目信任、权限、置顶、项目归档、会话归档、密度统一走 `writeDesktopSettings()`，内部使用临时文件 + rename 原子写；项目信任旧值 `"trust"` 只迁移为信任仓库目录，其他工作区回落 `ask`。项目重绑时旧路径保留在 `aliases`，不重写历史会话 header；置顶 / 归档路径随重绑迁移，移除项目时同步取消置顶和归档。会话归档使用独立的 `archivedSessions`，与项目 `archivedProjects` 不共享字段；成功删除会话时同步清理两套置顶 / 顺序 / 权限映射。
 - 主窗口 `windowState` 也写入 `desktop.json`：`resize` / `move` / `maximize` / `unmaximize` 250ms 防抖异步写，`close` 时同步补写，避免最后一刻挪动窗口丢失。
 
 仍需做：
@@ -103,8 +109,8 @@ CI / 功能清单见 [desktop-status.md](desktop-status.md)，CLI 与桌面差�
 | 逐条队列查看 / 删除 / 恢复 | RPC 只有 `clear_queue` 返回全部队列文本，没有逐项 API；`queue_update` 只给 `steering` / `followUp` 文本数组 | 当前：`queue_update` 数组在 renderer 只读展示、逐项复制；`clear_queue` 负责全部清空并放回输入框。不采用 `clear_queue` + `follow_up` 重建，因为会丢图片并改变顺序。中期向 Pi 提议 `get_queue` / `remove_queue_item` |
 | MCP 服务器状态订阅 | 已接：扩展通过 `registerMcpStatusProvider(provider, subscribe)` 发布快照和变化通知；RPC `mcp_status` 读快照，`mcp_status_changed` 会话事件推送变化。逐工具列表仍只是配置层 `toolExposure`，不是运行时状态 | 检查 + `/mcp reconnect` 保留作为兜底；逐工具运行时状态订阅后续再向 Pi 提议 |
 | 会话树节点删除 | RPC `get_tree` 只读，无删除 | 不实现文件级删除；等 Pi 提供分支裁剪 API，或仅做“隐藏节点”本地视图 |
-| `/share` | 交互模式命令，RPC 没有对应命令 | 桌面已实现 `export_html` + `gh gist create --public=false` 的 GitHub 私有 Gist 分享，`gh` 登录检查、viewer URL 和临时 HTML 目录由主进程处理；Pi Radius artifact / 分享目的地设置等完整 `/share` 等上游 RPC |
-| 单会话权限 | 已接：`desktop.json` 的 `sessionPermissions` 以会话文件绝对路径为 key，缺失时回退 `projectPermissions[repoRoot]`；切换会话、启动恢复、新建会话和权限变更时先确定目标模式，必要时重启 runtime 再 `switch_session` / `new_session` | 无 |
+| `/share` | 交互模式命令，RPC 没有对应命令 | 桌面已实现 `export_html` + `gh gist create --public=false` 的 GitHub 私有 Gist 分享，`gh` 登录检查、viewer URL 和临时 HTML 目录由主进程处理；高级设置已接 `sessionShareDestination`，`auto` / `gist` 走 Gist、`radius` 明确报未接入；Radius artifact 仍待上游 RPC |
+| 单会话权限 | 已接：`desktop.json` 的 `sessionPermissions` 以会话文件绝对路径为 key，缺失时回退 `projectPermissions[会话 header 的 cwd]`；切换会话、新建会话和权限变更时先确定目标模式，必要时重启 runtime 再 `switch_session` / `new_session`；启动默认在 `$PISPIDER_HOME/workspace` 新建任务，不自动恢复上次会话 | 无 |
 | 模型作用域 | 已接：桌面主进程读写 `settings.json.enabledModels`，保存后重启 runtime；模型菜单默认按 scope 过滤，循环走 `cycle_model` | 若多窗口需要实时同步，可向上游提议 scoped models 的 RPC 读写 |
 | 会话节点排序 | 桌面列表已支持置顶；树内节点顺序由 Pi 决定 | 树保持只读顺序，排序只作用于会话列表 |
 
@@ -172,6 +178,7 @@ Electron main
 12. `resources:install-package` / `remove-package` 调用 Pi core CLI 而不是带 `-e` 的 RPC 启动器；本地 package 移除使用解析后的绝对路径，安装或移除后不改动其他 settings 字段。
 13. `system:diagnostics` 返回 Pi 版本、认证状态和 package 诊断文本；不返回 API Key 或其他凭据内容。核心 CLI 缺失时 `core.ok` 为 false，其余本地检查仍返回。
 14. 同一会话切换 `full / readonly / none` 后，`desktop.json.sessionPermissions[sessionFile]` 写入新模式，runtime 命令行追加对应参数并恢复同一会话；不同会话各自保留模式，切回时 runtime 按目标会话重启。新建会话回落项目默认；删除会话清理 `sessionPermissions` 条目。
+15. `sessions:archive` 只接受 `sessions/` 内 `.jsonl`，当前打开会话返回“当前会话不能归档”；归档后 `listSessions()` 的 `archived` 为 true、`pinned` 为 false，取消归档保留原置顶。`sessions:delete-archived` 永久删除归档文件并跳过当前会话，删除失败保留归档记录；成功路径同步清理 `pinnedSessions` / `sessionOrder` / `sessionPermissions` / `archivedSessions`。
 
 ### 4.4 上游接口建议
 

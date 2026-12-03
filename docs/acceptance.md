@@ -11,12 +11,12 @@ npm run pispider:test
 node --test scripts/pispider-launcher.test.mjs scripts/pispider-migrate.test.mjs
 ```
 
-当前结果来自 2026-11-13 至 2026-11-18 的实际执行记录。它是验收证据，不是持续集成结果；改动后需要重新运行命令和对应桌面操作。
+当前结果来自 2026-11-13 至 2026-11-23 的实际执行记录。它是验收证据，不是持续集成结果；改动后需要重新运行命令和对应桌面操作。
 
 | 范围 | 结果 |
 | --- | --- |
 | 扩展包语法检查 | 通过 |
-| 扩展包测试 | 44 项：43 通过、0 失败、1 跳过 |
+| 扩展包测试 | 60 项：59 通过、0 失败、1 跳过 |
 | 启动器测试 | 10 项：10 通过 |
 | 配置迁移测试 | 4 项：4 通过 |
 | 启动器真实运行 | 首次安装缓存 Pi 1.5.2（123 个包，约 13 秒），退出码 0 |
@@ -28,7 +28,7 @@ node --test scripts/pispider-launcher.test.mjs scripts/pispider-migrate.test.mjs
 | Windows roots | `listRoots` 返回桌面窗口根，包含资源管理器、DoubaoWork 等 |
 | 符号链接拒绝用例 | Windows 当前权限不允许创建符号链接，跳过 |
 
-合计：58 项测试，57 通过、1 跳过、0 失败。跳过只影响“实际创建符号链接”的平台路径，代码中的拒绝逻辑仍保留。
+合计：74 项测试，73 通过、1 跳过、0 失败。跳过只影响“实际创建符号链接”的平台路径，代码中的拒绝逻辑仍保留。
 
 ## 2. 启动与隔离冒烟
 
@@ -192,7 +192,8 @@ npm run pispider:desktop
 - 代码块复制已验证（2026-11-17 CDP）：Markdown `js` 代码块渲染语言标签与“复制代码”，点击后系统剪贴板为 `const x = 1;`；临时消息已移除，用户会话恢复 3 条。
 - 应用级缩放已验证（2026-11-17 CDP）：120% 时主窗口 `innerWidth` 1440→1200、设置窗口 760→691，`desktop.json.zoomFactor=1.2`；重启后主窗口仍为 1200、`getZoom=1.2`，最后恢复 100% 并写回 `zoomFactor=1`。
 - 按会话滚动位置已验证（2026-11-17 CDP）：临时 80 条消息滚动到 `top=600` 后切到其他会话，再切回恢复到 `600`；“回到最新”按钮仍能平滑回底并隐藏。测试消息和测试会话键已清理，用户会话恢复 3 条、标题 `111`。
-- 快捷键总览已验证（2026-11-17 CDP）：`Ctrl+/` / `F1` 打开 4 组 19 条快捷键，焦点进入关闭按钮，卡片 625px 无横向溢出；弹层打开时 `Ctrl+B` 不切换工作区，`Esc` 关闭后焦点回到“快捷键”按钮。
+- 快捷键总览已验证（2026-11-17 CDP）：`Ctrl+/` / `F1` 打开 4 组 20 条快捷键，焦点进入关闭按钮，卡片 625px 无横向溢出；弹层打开时 `Ctrl+B` 不切换工作区，`Esc` 关闭后焦点回到标题栏的键盘快捷键按钮。
+- 快捷键入口收敛（2026-11-24）：输入区底部移除常驻的 `Enter 发送 · Shift+Enter 换行 · Ctrl+B 工作区 · Ctrl+G 外部编辑` 提示行和独立的“快捷键”按钮，只保留右侧“命令”按钮；四项快捷键已在快捷键总览的“输入与发送 / 工作区与窗口”分组内。快捷键总览只从标题栏键盘图标、`Ctrl+/` 或 `F1` 打开，三者都调用同一个 `openShortcuts()`。
 - 命令面板已验证（2026-11-17 CDP）：`Ctrl+Shift+P` 打开 42 项（20 个桌面动作、22 个 Pi 命令），搜索 `docx` 命中 `/skill:docx`，回车插入 `/skill:docx ` 并聚焦输入框；`Ctrl+B` 在面板打开时不生效，`Esc` 关闭，卡片无横向溢出，草稿已清空。执行“搜索任务”后重新打开，`pispider-command-history` 记录该项并以“最近使用”分组置顶。
 - 会话搜索键盘导航已验证（2026-11-17 CDP）：输入 `111` 过滤为 1 项，`↓` 后高亮索引 0，`Enter` 切换回同一会话；搜索清空后会话仍为 3 条消息、标题 `111`。
 - 会话全文搜索已验证（2026-11-18 CDP）：调用 `window.pispider.searchSessions('111','relevance')` 返回 `ok:true`、`total:1`、名称 `111`、score 0；`searchSessions('inspect a file','relevance')` 命中当前会话的助手消息，`matchField` 为“助手消息”，snippet 含 `inspect a file, fix code, or start a reverse-engineering target.`；`re:insp.*file` 同样返回 1 条；`re:[` 返回 `ok:false` 和 `正则表达式无效：Invalid regular expression: /[/i: Unterminated character class`。UI 输入 `inspect a file` 后摘要为 `1 个匹配`，结果行显示 snippet、`助手消息` 标签和 2 个 `.search-hit`；输入 `re:[` 显示 `.search-error`；点击“最近”后排序按钮 `.active` 为“最近”。多结果排序用两个临时会话验证：`sortprobe` 的标题命中为“sortprobe Beta”，正文命中为“Alpha task”；`relevance` 返回“sortprobe Beta / Alpha task”，`recent` 返回“Alpha task / sortprobe Beta”，临时 `.jsonl` 已删除。
@@ -227,6 +228,7 @@ npm run pispider:desktop
 - MCP OAuth 登录/登出与单服务器热重连已通过 `/mcp` 扩展命令接入；逐工具启停列表已接并验证写回，运行时逐工具状态订阅仍未暴露；项目级 `.pi/mcp.json` 已支持列表、读写、启停和逐服务器检查，需要信任项目并重载 Agent 才会加载；
 - 模型支持 API Key 和自定义端点；模型搜索、模型 / Thinking 循环、模型作用域已接；provider OAuth 已接 Kimi For Coding、OpenRouter、OpenAI，真实账号授权完成和登录后推理仍待回归；测试连接和真实推理测试已接；
 - 安装器、应用图标和 Windows NSIS 自动更新通道已接；代码签名、真实跨版本更新、失败回滚和灰度未完成。
+- `/share` 分享目的地已接 `settings.json.sessionShareDestination`（`auto` / `gist` 走私有 Gist，`radius` 明确报未接入）；Radius artifact 生成 / 上传仍阻塞上游 RPC 与登录。
 
 ## 3. 配置迁移验证
 
@@ -343,7 +345,7 @@ npm run pispider:desktop
 
 **P1：功能完整与打包维护**
 
-5. `/share` Radius artifact 与分享目的地设置（Gist 路径已接）：部分上游阻塞，Radius 分享路径上游未接，目的地字段 schema 已存在。
+5. `/share` Radius artifact（Gist 与分享目的地已接）：Radius 分享路径上游未接，桌面 `radius` 明确报未接入、不回落。
 6. 会话树节点删除 / 排序：节点删除上游阻塞（无 entry 删除 / 重排 API）；排序桌面可独立做；整文件删除已是桌面自有文件操作。
 7. 逐模型思考档位 UI：桌面可独立做，schema `modelThinkingLevels` 与会话级 `set_thinking_level` 已有。
 8. 高级 settings（proxy / transport / shell / 细粒度 allowlist / compaction）：桌面可独立做，走配置文件 + 重启 runtime；缺 RPC 写入口属可选上游增强。
@@ -928,3 +930,292 @@ npm run pispider:desktop
 - `releaseType=draft`：工作流成功只生成 draft，客户端在发布前看不到。
 - 代码签名仍未解决；未签名 NSIS 更新是否被 electron-updater 接受、SmartScreen 是否拦截均未实测。
 - 失败回滚、灰度遥测和 macOS / Linux 更新未实现；灰度设计见 [desktop-update.md](desktop-update.md)。
+
+## 20. `/share` 分享目的地设置（2026-11-23）
+
+### 落地内容
+
+- 新增 `share-destination.cjs`：统一 `sessionShareDestination` 的归一化、校验和路由计划；`auto` / `gist` 返回 `transport: "gist"`，`radius` 返回 `ok: false` 且不回落。
+- 设置窗口高级设置新增“会话分享目的地”下拉（`advancedShareDestination`），写入用户级 `settings.json.sessionShareDestination`；默认 `auto`。
+- 主进程 `agent:share` 在创建临时目录和导出前读取 `settings.json`，按目的地路由；`radius` 直接返回“桌面端暂未接入 Radius 分享；请到设置 → 高级设置把分享目的地改为自动或 GitHub Gist。”
+- 会话窗口按钮改为“分享会话”，确认弹窗说明当前只支持 GitHub 私有 Gist；提交成功后要求 `transport === "gist"` 且 `viewerUrl` / `gistUrl` 齐全。
+- `share-destination.cjs` 已加入 `package.json.files` 与 `electron-builder.yml.files`。
+
+### 验证
+
+- 隔离 `PISPIDER_HOME=E:\mygit\SpiderBuddy\.artifacts\share-home`、user-data `...\share-userdata`、CDP `9357` 启动源码实例。
+- 设置窗口下拉存在，默认 `auto`，三个选项为“自动（桌面回退 Gist）”“GitHub 私有 Gist”“Radius artifact（桌面未接）”；说明文案包含 `sessionShareDestination` 和“Radius 不会静默改走 Gist”。
+- 保存 `gist` 后 `settings.json` 写入 `"sessionShareDestination": "gist"`，界面提示“高级设置已保存，Agent 已重启”。
+- 保存 `radius` 后直接调用 `window.pispider.shareSession()` 返回 `success: false` 和上述 Radius 错误；会话窗口点击“开始分享”同样显示该错误，按钮恢复“开始分享”。
+- 切回 `gist` 后点击“开始分享”，在无 `gh` 环境下显示“未安装 GitHub CLI（gh）…”，证明 Gist 路由仍走原链路。
+- 截图：`.artifacts/share-destination-settings-card.png`、`.artifacts/share-destination-radius-error.png`、`.artifacts/share-destination-gist-missing-gh.png`。
+- 新增 `test/share-destination.test.mjs` 5 项，覆盖默认 / 非法归一化、校验、`auto` / `gist` 路由、`radius` 不回落和打包 files。
+
+### 自动化检查
+
+| 命令 | 结果 |
+| --- | --- |
+| `npm test --workspace apps/pispider-desktop` | 76/76 pass |
+| 根 `npm run check` | exit 0（biome 2575 文件、tsc、browser-smoke 全过） |
+
+### 未完成
+
+- Radius artifact 的真实生成 / 上传仍阻塞于上游 RPC 与 Radius 登录凭据；桌面只接目的地配置和明确报错，不实现静默降级。
+- 真实 GitHub 私有 Gist 上传仍未在本机验证（没有 `gh` CLI）；本机只验证到“缺少 `gh`”错误和单元测试。
+
+## 21. `@` 内容搜索（2026-11-23）
+
+- 同日撤回会话级自定义工具 allowlist：权限胶囊回到“全部允许 / 只读 / 禁用工具”三档；历史 `custom` 会话统一归一化为 `readonly`，避免静默放宽权限。细粒度工具控制仍保留在设置 → 高级设置的 `defaultTools`。
+- 新增 `file-search.cjs`：提供路径忽略表、`git grep` 输出解析、内容预览裁剪、二进制探测和 buffer 行号提取。
+- `files:search` 并行返回路径命中（最多 20）和内容命中（最多 10）；路径命中显示相对路径，内容命中显示 `L行号` 与单行摘要；内容结果去重掉已作为路径命中的文件。
+- 内容搜索优先 `git grep --untracked -n -I -i -F --no-color --max-count=1 -- <query>`；非 Git 目录回退最多 300 个、每个 ≤512 KB 的有界扫描。
+- CDP 验证：`@sessionShareDestination` 返回 10 条内容命中（README、main.cjs、panel.js、share-destination.cjs 等，含行号和摘要）；`@main.cjs` 返回 11 条路径候选，点击第一条插入 `@apps/pispider-desktop/main.cjs `。
+- 新增 `test/file-search.test.mjs` 4 项，覆盖 `git grep` 解析 / 去重 / 路径斜杠归一化、预览折叠与裁剪、二进制探测、buffer 行号摘要。
+- 截图：`.artifacts/file-content-search.png`。
+
+### 自动化检查
+
+| 命令 | 结果 |
+| --- | --- |
+| `npm test --workspace apps/pispider-desktop` | 83/83 pass |
+| 根 `npm run check` | exit 0（biome 2575 文件、tsc、browser-smoke 全过） |
+
+### 未完成 / 限制
+
+- 内容搜索依赖 `git grep` 的文件覆盖范围：未跟踪文件已包含，但 `.gitignore` 命中的文件和二进制 / 超大文件不会搜索；非 Git 目录只扫描前 300 个可读文本文件，可能漏掉较深目录。
+- 真实模型在三档权限下的工具调用行为未逐档回归；当前只验证了启动参数、配置持久化和 UI 路径。
+
+## 22. 输入区文件附件（2026-11-23）
+
+- `renderer/attachment-helpers.js` 抽出纯函数：路径归一化、大小格式化、扩展名徽标、文件路径 prompt block 和文字 + 文件合并；新增 6 项 Node 单测。
+- `renderer/app.js` 的 `state.attachments` 改为 `image` / `file` 混合列表：图片最多 4 张，文件最多 8 个；同一路径按 Windows 大小写和斜杠归一化去重。
+- `preload.cjs` 暴露 `webUtils.getPathForFile()`、`inspectFilePaths()` 和 `snapshotFileAttachments()`；主进程新增 `files:attachment-info`，逐路径返回 `name / size / isFile / isDirectory / isImage / mimeType / path`，文件夹、不可读路径被拦截；`files:read-images` 响应追加 `path` 供图片去重。
+- 快照：新增 `attachment-snapshot.cjs`，发送前把文件复制到 `$PISPIDER_HOME/agent/attachments/<session-hash>/<batch>/`，文件名带序号避免冲突；单文件上限 256 MB、单批 512 MB，超限文件回退原路径并 toast；批次按目录 mtime 保留 7 天，删除会话时清对应目录。快照失败是事务性的，会删除未完成的批次目录。
+- 拖入：composer 的 `dragenter / dragover / dragleave / drop` 识别 `Files`，拖入时加 `drag-over` 边框和“松开以添加文件”提示，松开后复位；`Ctrl+V` 识别 `clipboardData.items` 中任意 `kind=file`，不再只处理图片；回形针选择文件不再把非图片路径直接拼进文本框，而是进入待发送区。
+- 发送：文件 chip 先被快照，prompt 使用快照绝对路径；图片仍生成 `prompt.images`；内置斜杠命令带任意附件时 toast「命令不能附加附件」；`!` shell 同样拒绝附件。发送成功才清空待发送区，失败保留原文字和附件。
+- 失效标记：快照失败返回 `failedPaths`，renderer 把对应 chip 标成危险色并显示“源文件不可读”，阻止发送；源文件恢复后重新发送会清除标记。
+- 视觉：文件 chip 显示扩展名徽标、文件名、大小 + “本地文件”，完整路径放在 tooltip；失效时 chip 边框与扩展名 / 元信息变为危险色；图片仍为 52×52 缩略图；同一 `attachment-list` 混排，待发送区不因文件 chip 横向溢出。
+
+### 验证
+
+- 单测（`test/attachment-snapshot.test.mjs`，6 项）：复制后可读、删除源文件后快照仍可读、缺失 / 文件夹在创建批次前被拒、超大文件回退原路径、重复路径去重、7 天清理只删过期批次、删除会话只删对应目录。
+- CDP 隔离实例（9352，独立 `PISPIDER_HOME`）：`files:snapshot-attachments` 返回 `report.pdf` 与 `说明文档.md` 的快照路径；删除两个源文件后快照内容仍为原内容；`snapshotFileAttachments()` + `composePrompt()` 输出 `文件：<attachments>/.../01-report.pdf`，确认发送链路使用快照路径。
+- CDP 失效标记：源文件删除后再次调用 `snapshotFileAttachments()` 返回 `null`，`state.attachments` 的 `unavailable` 为 `true`，chip class 包含 `is-unavailable`，文案显示“源文件不可读”。
+- 真实 Windows 文件剪贴板：用 STA PowerShell `Clipboard.SetFileDropList()` 放入 `report.pdf`，CDP 向已聚焦的 `promptInput` 派发 `Ctrl+V`；`paste` 事件收到 `kind=file`、`type=application/pdf`，`getPathForFile()` 返回真实绝对路径，待发送区出现 `report.pdf` chip。
+- 拖入：原生文件 input 经 `DOM.setFileInputFiles` 取得真实路径；合成 `drop` 后文件 chip 进入待发送区；`tiny.png` + 两个文件混排，`attachmentList` 未超出 composer；文件夹与重复路径被拦截。
+- 截图：`.artifacts/attachment-tray.png`。
+
+### 自动化检查
+
+| 命令 | 结果 |
+| --- | --- |
+| `npm test --workspace apps/pispider-desktop` | 95/95 pass |
+| 根 `npm run check` | exit 0（biome 2575 文件、tsc、browser-smoke 全过） |
+
+### 未完成 / 限制
+
+- 超过 256 MB 的单文件或单批 512 MB 的文件不复制，prompt 回退原路径；源文件之后被移动 / 删除时 Agent 仍会读不到。快照目录会占用磁盘，目前只有 7 天自动清理，没有手动清理入口。
+- 快照只复制文件内容，不复制文件权限 / 备用数据流；Agent 是否有权读取还取决于权限模式和工作区边界。
+- 源文件不可读时只阻止本次发送，不会自动重新定位；用户需要重新从新位置附加。
+- CDP 用原生 `File` 对象合成拖拽 / 粘贴事件验证了路径解析和待发送区；真实 Windows 文件剪贴板 `Ctrl+V` 另用 `Clipboard.SetFileDropList()` + CDP 键盘事件验证；真实资源管理器拖拽尚未人工操作。
+
+## 23. `ask_user` 交互选择（2026-11-23）
+
+- 新增 `packages/pispider/src/ask-user.js`：参数为 `question`、2–6 个 `options`、可选 `allowCustom`；通过 `ctx.ui.select` 阻塞等待，自定义输入走 `ctx.ui.input`，取消返回“没有指定方向”，无 UI 时返回可见错误。
+- `src/index.js` 注册 `ask_user`；工具自身的 `promptSnippet` 与 `promptGuidelines` 随 active tools 进入 Pi 系统提示，未全局注入，避免只读 / 禁用工具模式下出现不可用指令。
+- 桌面端 `toolKindLabel()` 将 `ask_user` 标为“选择”，复用现有扩展 UI `select` / `input` 模态框，无桌面主进程或 Pi core 改动。
+
+### 验证
+
+- 单测（`test/ask-user.test.js`，7 项）：注册声明、信号透传、选中返回、关闭自定义、自定义输入、取消、无 UI、重复 / 不足选项校验。
+- 真实桌面会话系统提示：`sections.tools` 含 `- ask_user: Ask the user to pick a direction when multiple viable paths exist`，`sections.rules` 含三条 `ask_user` 使用规则，`toolsAdded` 含完整 schema。
+- 扩展 UI 的 `select` / `input` 桥此前已用 CDP 注入验证（见本页第 1 节“扩展 UI 的 `confirm` / `input` / `editor` / `select` 桥”记录）。
+- 真实模型端到端点击未完成：测试时自定义 provider 连续返回 `503 Service temporarily unavailable`，临时会话已删除；因此本轮不声称已用真实模型完成“弹窗选择后继续”的整链验证。
+
+### 自动化检查
+
+| 命令 | 结果 |
+| --- | --- |
+| `npm test --workspace pispider` | 52 项：51 通过、0 失败、1 跳过 |
+| `npm test --workspace apps/pispider-desktop` | 95/95 pass |
+| `node --test scripts/pispider-launcher.test.mjs scripts/pispider-migrate.test.mjs` | 14/14 pass |
+| 根 `npm run check` | exit 0（日志 `.artifacts/ask-user-check-final.log`） |
+
+### 未完成 / 限制
+
+- 只能在有交互 UI 的会话使用；只读 / 禁用工具模式不暴露 `ask_user`。
+- `ctx.ui.select` 的选项是字符串，不能显示富文本说明；需要说明时由模型把说明写进选项文案。
+- 选择结果只写入当前会话分支，不自动创建新分支，也不保留未选方向。
+
+## 24. 危险操作守卫与会话树摘要（2026-11-23）
+
+### 危险操作守卫
+
+- 新增 `packages/pispider/src/tool-guard.js`，在 `tool_call` 阶段检查 `bash` / `powershell` 命令和 `write` / `edit` 路径，命中后通过 `ctx.ui.select` 询问“允许一次 / 本会话总是允许 / 阻止”。
+- 危险命令覆盖递归删除、磁盘格式化 / 分区、关机 / 重启、`git reset --hard`、`git clean -fdx`、强制推送、放宽系统权限和 fork 炸弹；受保护路径覆盖 `.env`、`.git`、`node_modules`、`.ssh`、`.aws`、`.npmrc`、私钥、`credentials`、`secrets`，以及工作区外路径。
+- 会话级授权按规则或路径缓存，`session_start` 清空；无 UI 时默认阻止并返回原因，不做静默放行；`PISPIDER_GUARD=0` 可关闭。
+- 不改变桌面已有“全部允许 / 只读 / 禁用工具”三档权限，也不改 Pi core；只使用公开的 `tool_call` 事件与扩展 UI。
+
+### 会话树摘要
+
+- 桌面 `agent:navigate-tree` 现在接受 `{ summarize }`，经 `tree-navigation.cjs` 生成 `navigate_tree` 请求；`summarize: true` 时把摘要请求交给 Pi，等待上限从 60 秒提高到 120 秒。
+- 会话树“切换到此节点”在确认切换后再询问“是否先摘要即将放弃的旧分支”；选择摘要时切换成功后提示“已切换到此节点，并摘要了旧分支”，不摘要时保持原有提示。
+- 未改 Pi core；`summarize` / `customInstructions` 是上游 RPC 已有字段。
+
+### 验证
+
+- `test/tool-guard.test.js` 8 项：危险命令识别、受保护路径识别、安全命令不弹窗、允许一次、会话级缓存、阻止 / 取消、无 UI 阻止、会话路径授权仅覆盖同一路径。
+- `test/tree-navigation.test.mjs` 2 项：目标 ID 规范化、`summarize` 与 `customInstructions` 透传。
+- `npm test --workspace pispider`：60 项，59 通过、1 跳过、0 失败。
+- `npm test --workspace apps/pispider-desktop`：97/97 通过（`/ps` 补全前；后续见 §27，105/105）。
+- `node --test scripts/pispider-launcher.test.mjs scripts/pispider-migrate.test.mjs`：14/14 通过。
+- 根 `npm run check`：exit 0（日志 `.artifacts/guard-tree-check.log`）。
+
+### 未完成 / 限制
+
+- 命令识别是保守的正则 / token 启发式，复杂 shell 组合、别名和编码后的命令可能漏检；它只做确认，不替代沙箱。
+- 只拦截 `bash` / `powershell` 与 `write` / `edit`；MCP 工具、`read` 和自定义工具的写入未覆盖。
+- 无 UI 时危险动作直接阻止；headless 场景若需要放行，只能显式设置 `PISPIDER_GUARD=0`。
+- 会话树摘要会调用模型并消耗 token；模型不可用或摘要失败时切换可能报错，不会静默降级为不摘要。
+- 树切换目前使用两个原生确认框，不是自定义三选一弹窗；摘要选项默认不勾选，保持“直接切换”旧行为。
+
+## 25. `/ps` 子命令补全（2026-11-23）
+
+- `renderer/slash-commands.js` 新增 `PS_ARGUMENT_GROUPS`、`psArgumentCompletions()` 和 `PS_COMPLETION_VALUES`，覆盖 `/ps` 根命令、`domain / rules / skills / prompt / prompt reset / rewind / task` 二级与三级动作。
+- `renderer/app.js` 在顶层命令没有匹配时，把 `/ps ` 后的输入交给参数补全；选择候选项时写入完整命令（如 `/ps rules list`），再自动刷新下一级候选。根候选 10 项，`/ps rules ` 6 项，`/ps prompt reset c` 过滤到 core。
+- 扩展 `packages/pispider/src/commands.js` 导出 `PS_COMPLETION_VALUES`，并补上此前遗漏的 `label` 与 `prompt reset core/workflow/js/app`；桌面表通过单测与扩展值做集合对比，防止两处漂移。
+- 不改 Pi core，不改 RPC `get_commands`；这是桌面为 `/ps` 做的静态补全表。
+
+### 验证
+
+- 单测（`test/slash-commands.test.mjs`，17 项）：根命令、前缀过滤、二级动作、`prompt reset` 三级动作、未知路径、`/psx` 拒绝，以及与扩展 `PS_COMPLETION_VALUES` 的集合一致。
+- 真实桌面（CDP 9348）：输入 `/ps ` 后候选框显示 10 项根命令，标注“扩展”；输入 `/ps rules ` 后显示 6 项动作；点击首项后输入框变为 `/ps rules list `，候选框收起。测试后已清空输入框。
+- `npm test --workspace apps/pispider-desktop`：99/99 通过（当时；后续见 §27，105/105）。
+- `npm test --workspace pispider`：60 项，59 通过、1 跳过、0 失败。
+- `node --test scripts/pispider-launcher.test.mjs scripts/pispider-migrate.test.mjs`：14/14 通过。
+- 根 `npm run check`：exit 0，日志 `.artifacts/ps-completion-check.log`。
+
+### 未完成 / 限制
+
+- 只补 `/ps`，其他扩展命令和内置命令的参数仍手输。
+- 只做静态命令层级，不动态读取规则 ID、技能 ID、会话树 entryId 或文件路径。
+- `Ctrl+Shift+P` 命令面板仍只列顶层命令；补全只在输入框 `/` 候选里生效。
+- 扩展新增 `/ps` 子命令时，需要同步桌面表；桌面单测会因 `PS_COMPLETION_VALUES` 不一致而失败。
+
+## 26. 自定义消息 `display:false` 可见性（2026-11-23）
+
+- 问题：Pi 的 `custom_message` 用 `display:false` 表示“只进入会话和模型上下文，不显示在界面”。`get_messages` 会返回这类消息，桌面原先把它按普通助手文本渲染，`message_start` / `message_end` 也没有处理 `role: "custom"`，导致隐藏消息在刷新后出现在会话里。
+- 修复：新增 `renderer/message-visibility.js`，统一判断 `custom` 消息的 `display` 标志；`renderer/app.js` 在会话刷新、实时 `message_start` / `message_end` 和最终渲染三处过滤隐藏消息。可见自定义消息按 `customType + timestamp` 去重后插入，避免 start/end 重复。
+- 不改 Pi core，不改 RPC：`display` 是会话消息字段，屏蔽属于桌面渲染层。
+
+### 验证
+
+- 构造临时会话，包含一条 `display:false` 和一条 `display:true` 的自定义消息。修复前桌面渲染 2 条（隐藏消息也显示）；修复后只渲染可见的 1 条。
+- CDP 注入实时 `display:false` 自定义消息，消息数量不变；注入可见消息的 `message_start` 与同 timestamp 的 `message_end`，最终只增加 1 条。
+- 单测 `test/message-visibility.test.mjs` 2 项通过；`npm test --workspace apps/pispider-desktop` 101/101 通过。
+- 根 `npm run check`：exit 0，日志 `.artifacts/message-visibility-check.log`。
+
+### 未完成 / 限制
+
+- 可见自定义消息仍按普通助手样式显示，没有按 `customType` 单独设置标签或卡片。
+- 未实现 `registerMessageRenderer` 的桌面等价能力；需要结构化卡片时另设声明式协议。
+
+## 27. 工作区选择与会话分组（2026-11-23）
+
+- 问题：桌面启动把 Pi runtime 的 `cwd` 固定为 `repoRoot`，`new_session` 也没有目录参数；因此所有新任务都继承仓库目录，且没有工作区选择入口。左栏按日期分组，无法按文件夹查看会话。
+- 启动默认：`AgentProcess.start()` 使用 `$PISPIDER_HOME/workspace` 作为默认 cwd；`agent:start` 不再自动恢复 `lastSessionPath`，所以程序打开后先得到一个“默认空间”的新任务，历史会话仍在左栏按文件夹列出。用户点击历史会话时，`switch_session` 按会话 header 的 cwd 重建 runtime。
+- 新建任务：`agent:new-session` 接受目标工作区路径；`newSessionWithPermission()` 解析并校验目录（空值使用默认空间），cwd 或权限变化时重启 runtime 到目标目录后再复用启动会话；未变化时直接 `new_session`。`agent:get-state` 把主进程记录的 `cwd` 附回状态，输入框胶囊和 `@` 文件搜索都使用该目录。
+- 前端：左栏改为 Codex 式结构。顶部只显示当前工作区名 + chevron，点击打开“默认空间 / 最近工作区 / 选择文件夹…”菜单；右侧资源网格按钮把 `项目` / `规则` / `技能` / `MCP` / `扩展` / `状态` 收进 popover。下面保留新建任务和搜索，新增 `置顶` 独立区块；`最近` 改为 `项目`，每个项目行默认只显示文件夹图标和项目名，会话数、折叠箭头和 `+` 不常驻，`+` 与箭头在 hover / focus 时出现，会话行缩进与项目名对齐。当前工作区即使没有已落盘会话也显示为项目，“默认空间”始终保留，不会因切换到其他工作区而消失；点项目行折叠 / 展开，点 `+` 在该项目新建会话并自动展开；切换历史会话也会展开目标项目。输入框 `cwdPill` 保留同样的工作区切换能力，选择后立即新建任务，当前会话保留。同名目录用完整路径作为分组键避免合并。
+- 权限：`projectPermissionMode()` 改为按实际工作区路径读取 `projectPermissions[workspace]`；`sessionPermissionMode()` 优先读会话级设置，缺失时按会话 header 的 cwd 回退到对应工作区。历史会话仍保留原会话级权限。
+- 不改 Pi core，不改 `new_session` RPC：目录切换通过桌面主进程控制 runtime spawn cwd 实现，符合“PiSpider 行为用公开接口”的仓库约束。
+
+### 验证
+
+- 单测 `test/workspace.test.mjs` 4 项通过：默认空间标签、默认/文件夹选择值、路径大小写与分隔符归一、空值比较。
+- 隔离实例（独立 `PISPIDER_HOME` + `--user-data-dir` + CDP 9348）：
+  - 启动后 `defaultWorkspaceDir` 为 `<PISPIDER_HOME>\workspace`，`get_state.cwd` 等于该目录，胶囊显示“默认空间”；
+  - `window.pispider.newSession(<临时目录>)` 后 `get_state.cwd` 变成临时目录；再 `newSession("")` 回到默认空间；
+  - `selectWorkspace(<临时目录>)` 后胶囊显示 `pispider-ws-target`，`selectWorkspace("")` 后回到“默认空间”；
+  - 写入三条不同 cwd 的临时会话后刷新，项目行依次出现“默认空间 / SpiderBuddy / pispider-ws-target”，每组 1 条。
+- 真实桌面（重启旧实例，CDP 9348）：`getInfo().defaultWorkspaceDir` 为 `C:\Users\Admin\.pispider\workspace`，启动 `getState().cwd` 为该目录，旧会话未自动恢复；胶囊显示“默认空间”，弹层包含“默认空间 / SpiderBuddy / 选择文件夹…”；`selectWorkspace("E:\\mygit\\SpiderBuddy")` 后 cwd 与胶囊同步变为仓库目录，`selectWorkspace("")` 后回到默认空间；再 `switchSession(<旧会话>)`，cwd 变为该 header 的 `E:\mygit\SpiderBuddy`，胶囊同步为 `SpiderBuddy`，`newTask("")` 回到默认空间。截图 `.artifacts/workspace-real-popover.png`。
+- Codex 式左栏（真实桌面 CDP，最新代码重启后）：初始 cwd 为默认空间，顶部名称显示“默认空间”；项目树为 `SpiderBuddy`（1 条会话，展开时显示“为什么 多了一个 Chrome DevTools 的skill？”）和 `默认空间`（0 条，active）。点 `SpiderBuddy` 项目行后 `aria-expanded=false`、会话容器 `hidden=true`；在折叠态点该项目 `+` 后 cwd 变 `E:\mygit\SpiderBuddy`，顶部名称同步为 `SpiderBuddy`，项目重新展开。顶部工作区按钮打开同一套工作区菜单，选“默认空间”后 cwd 和名称恢复；资源 popover 显示项目 / 规则 / 技能 / MCP / 扩展 / 状态，打开工作区菜单会自动关闭资源菜单。截图 `.artifacts/workspace-codex-sidebar.png`。
+- 左栏默认空间常驻与视觉收敛（2026-11-24 CDP）：初始默认空间 active；切到 SpiderBuddy 的历史会话后，项目树仍为 `SpiderBuddy`（1 条，active）和 `默认空间`（0 条），默认空间没有消失；再 `newTask("")` 回默认空间。新建任务为 34px 中性行，不再是黑色主按钮；项目行不再显示会话数，`+` / chevron 默认 opacity 为 0，鼠标悬停项目头后分别变为约 0.8 / 0.55，排序 / 刷新按钮在“项目”标题 hover 时从 0 变为 1；会话标题与项目名起始 x 为 46 / 45，基本对齐。截图 `.artifacts/sidebar-redesign-light.png`、`.artifacts/sidebar-redesign-switched.png`、`.artifacts/sidebar-redesign-dark.png`。
+- `npm test --workspace apps/pispider-desktop`：105/105 通过。
+- 根 `npm run check`：exit 0，日志 `.artifacts/workspace-check.log`；`npm run pispider:check` exit 0，`npm run pispider:test` 60 项（59 通过、1 跳过），launcher / migrate `node --test` 14/14 通过，桌面测试 105/105 通过，日志分别落在 `.artifacts/workspace-pispider-check.log`、`.artifacts/workspace-pispider-test.log`、`.artifacts/workspace-launcher-test.log`、`.artifacts/workspace-desktop-test.log`。
+
+### 未完成 / 限制
+
+- 右栏“项目”面板仍以 `repoRoot` 为项目资源根；会话在别的工作区时，项目文件 / 变更面板尚未跟随当前工作区。
+- 会话搜索结果是平铺列表，不带文件夹组头；置顶会话统一进“置顶”组，组内不按文件夹再分。
+- 项目信任 `projectTrust` 仍是全局开关，不是逐工作区设置。
+- 空会话在首次写入消息前不会生成 `.jsonl`，所以新建后未发消息的空任务不会出现在左栏；这是 Pi `SessionManager` 的现有行为。
+- 工作区目录缺失时可通过项目菜单重新绑定，但不会重写历史会话 header 的 cwd；项目用 `aliases` 把旧路径会话归到新项目。当前活动工作区不能重绑，需先切换到其他工作区。
+
+## 28. 多项目工作区与逐工作区信任（2026-11-24）
+
+- 右栏跟随工作区：`currentWorkspacePath()` 取 `agent.cwd`，无 Agent 时回退 `repoRoot`；项目级提示词模板、扩展、MCP、package、诊断、项目文件读取、Git 状态、最近文件、文件选择默认目录都从 `repoRoot` 切到当前工作区。`app:info` 新增 `workspacePath`、`projectPromptTemplatesDir`、`projectExtensionsDir`、`projectNpmDir`、`projectSettingsPath`、`projectMcpPath`。新建 / 切换会话成功后广播 `workspace:changed`，主窗口清空旧 `changes` / `openCodeFile` / `activeCodePath` / `projectChanges` 并重新拉取，二次窗口重新 `getInfo()` 后按新工作区重载。
+- 项目信任按工作区保存：`settings.projectTrust` 从字符串改为按路径索引的对象 map；`getProjectTrustState(workspacePath)` 返回 `{mode, workspace, trusted}`；`AgentProcess.start()` 按本次 `targetCwd` 决定 `--approve` / `--no-approve`。旧 `projectTrust === "trust"` 只兼容为信任 `repoRoot`，其他工作区回落 `ask`。设置页显示当前工作区名和完整路径，保存时传 `runtimeInfo.workspacePath`。
+- 项目树注册表：新增 `project-registry.cjs` 纯函数（路径归一化、去重、label 截断、add / remove / restore / reorder / rebind / pin / hidden），`desktop.json` 增加 `projects` / `hiddenProjects` / `pinnedProjects`。新增 `projects:list` / `add` / `rename` / `remove` / `rebind` / `reorder` / `restore` / `pin` IPC 与 `dialog:pick-project-directory`；`list` 返回 `aliases`、`missing` 和 `pinnedProjects`。移除语义是“从项目树隐藏”，不删除文件夹或会话；再次选择 / 切换该项目会通过 `addProject` 自动移出 hidden；工作区菜单提供单条恢复和整体恢复。重绑把旧路径写入 `aliases`，不重写历史会话 header；置顶路径跟随重绑迁移，移除项目时同步取消置顶。
+- 项目树 UI：项目名优先取自定义 label；注册项目按保存顺序，未注册项目按会话顺序，默认空间永远最后；已置顶项目排到默认空间之前并显示 `★`，组内仍按注册顺序。项目头部筛选按钮支持按项目名 / 路径过滤，无匹配时显示“没有匹配的项目”；空项目显示“暂无会话，点 + 新建”。项目 hover 出现 `⋯` 菜单（切换、重新绑定目录（仅缺失）、重命名、置顶 / 取消置顶、打开文件夹、上移 / 下移、移除），当前活动项目禁止移除，缺失目录禁用切换 / 新建。新增自定义文本输入与确认框替代原生 `prompt` / `confirm`，支持 Enter 保存、Esc 关闭。会话搜索结果按项目分组，保留相关度 / 最近排序和键盘上下选择。
+- 状态反馈聚合：标题栏运行状态胶囊从只读 `span` 改为按钮，左键 / 右键打开 `#statusPopover`；聚合 Agent 状态、工作区名与路径、当前会话、排队条数与插话 / 后续拆分、MCP 已启用 / 配置总数、更新状态；错误详情显示在提示块内。点击外部或 `Escape` 关闭，`aria-expanded` 同步；底部“打开状态窗口”复用现有二次窗口。
+- 界面密度：`desktop.json` 新增 `uiDensity`（`comfortable` / `compact`），`app:get-density` / `app:set-density` 读写并广播 `ui:density-changed`；主窗口和二次窗口都写 `data-density`，紧凑模式收紧项目 / 会话行、消息间距、composer 与设置卡片留白，不影响缩放比例。设置页“外观主题”下方新增“界面密度”卡，命令面板新增“切换密度”。
+- 关闭主窗口的崩溃修复：`send()` / `sendToPanel()` / `broadcast()` 原先只检查 `BrowserWindow.isDestroyed()`；主窗口 enter close 后 `webContents` 已销毁但 `BrowserWindow` 尚未标记，触发 `Object has been destroyed` 主进程异常。补齐 `webContents.isDestroyed()` 检查后，主窗口带设置子窗口关闭时不再弹 Error 对话框。
+- 单测：`test/project-registry.test.mjs` 12 项，覆盖绝对路径去重、label 回退与截断、移除 / 恢复保留 label、单条恢复、添加更新 label 并解除隐藏、重绑保留自定义 label 与旧路径 alias、拒绝重复目标、reorder 接受仅会话项目并追加未列项、置顶路径归一化与顺序、置顶 / 取消置顶去重、归档路径与置顶隔离、归档添加 / 移除去重。桌面测试 117/117 通过。
+- 根 `npm run check` exit 0；`npm run pispider:check` exit 0；`npm run pispider:test` 60 项（59 通过、1 跳过）；launcher / migrate 14/14 通过。
+- 隔离实例（`PISPIDER_HOME` 指向临时目录，CDP 9348）：
+  - 选择 `E:\mygit\SpiderBuddy` 后 `state.projects` 自动出现 `{path, label:"SpiderBuddy"}`，`getProjectChanges()` 返回 `source:"git"`、`branch:"main"`，`readProjectFile('apps/pispider-desktop/main.cjs')` 返回 5084 行；切回默认空间后同一读取报“只能查看当前工作区内的文件”。
+  - 项目信任：仓库工作区设为 `trust` 后 `getProjectTrust(repo)` 为 `{mode:"trust", trusted:true}`，默认工作区仍为 `{mode:"ask", trusted:false}`；设置页把仓库改回 `ask` 后两边均为 `ask`。
+  - 项目注册表：添加 `Project A` / `Project B` 后重命名为 `Alpha`，`reorderProjects([B,A,R])` 后顺序为 `Project B / Alpha / SpiderBuddy`；移除 Alpha 后 `hiddenProjects` 增加且项目树消失，`restoreProjects()` 后恢复并追加到末尾。
+  - 缺失目录：新增 `Missing` 项目后删除文件夹，`projects:list` 返回 `missing:true`，项目行出现 `!`，`+` 禁用；空项目显示“暂无会话，点 + 新建”，缺失项目显示“目录不存在，可从 ⋯ 重新绑定或移除”。
+  - 项目筛选：打开筛选按钮后输入 `alp`，项目树只剩 `Alpha`；输入 `zzz` 显示“没有匹配的项目”；清空后恢复全部项目。
+  - 单条恢复：隐藏 `Beta` 后工作区菜单出现 `Beta · 已从项目树移除 · 恢复`，点击只恢复 `Beta`，`hiddenProjects` 清空，其他项目顺序不变。
+  - 缺失重绑：`Missing` 重绑到 `pispider-project-rebound` 后 `missing:false`、`path` 指向新目录、`aliases` 保留旧路径；注入 cwd 为旧路径的会话后，该会话仍归到 `Missing` 项目组。
+  - 会话搜索分组：构造 `Beta 1 / Alpha 1 / Alpha 2 / Missing 1` 四条结果，渲染为 `Beta → Alpha → Missing` 三个项目组，组内保持结果顺序和总数。
+  - 重启后 `desktop.json.projects` 保留 `Alpha / Missing（含旧路径 alias） / Beta / Missing2 / Repo`，`Missing2` 仍 `missing:true`，重绑 alias 与项目顺序都按原样恢复。
+  - 项目置顶：隔离实例中 `Beta` 在 `Alpha` 前；对 `Alpha` 执行项目菜单“置顶项目”后树变 `Alpha（★，pinned） → Beta → 默认空间`，`desktop.json.pinnedProjects` 写入 Alpha 路径；重启后仍为 Alpha 置顶；再次执行“取消置顶”后恢复 `Beta → Alpha → 默认空间`，`pinnedProjects` 清空。
+  - 状态聚合：点击状态胶囊后弹层显示 `Agent 就绪 / 默认空间 / 新任务 / 空闲 · 无排队消息 / 0 / 2 已启用 / 更新未启用`，`aria-expanded=true`，按钮宽度未溢出；底部按钮仍指向状态窗口。
+  - 密度：命令面板 / 设置页切换为紧凑后主窗口与设置窗口 `data-density` 同为 `compact`，设置卡 active 与 `aria-pressed` 同步；切回舒适后两个窗口都恢复 `comfortable`，`desktop.json.uiDensity` 持久化最后选择。
+  - 关闭主窗口时保留设置子窗口，进程干净退出，无 `Error` 对话框。
+- 真实 UI 截图：`.artifacts/project-tree.png`（项目树）、`.artifacts/project-menu.png`（项目菜单）、`.artifacts/project-rename-dialog.png`、`.artifacts/project-remove-confirm.png`、`.artifacts/project-missing.png`、`.artifacts/project-code-panel.png`（面包屑根 SpiderBuddy）、`.artifacts/project-panel.png`、`.artifacts/settings-project-trust.png`。
+
+### 未完成 / 限制
+
+- 项目名点击与工作区归档已在 §29 补齐；归档项目默认折叠，置顶会话仍留在置顶区。项目移除不会删除文件夹或会话；需要永久删除会话时使用 §30 的会话级归档与“全部删除”，项目归档本身不删除任何会话。
+- 非仓库目录没有 Git 变更时，右栏显示“当前目录没有可显示的项目文件”，文件选择仍可打开该工作区内的文件。
+- 缺失目录重绑只更新项目注册表与 alias，不重写历史会话 header 的 cwd；当前活动工作区禁止重绑，需先切换到其他工作区。
+
+## 29. 左栏归档、项目名切换与 MCP 待处理（2026-11-25）
+
+- 工作区归档是独立状态：`project-registry.cjs` 新增 `MAX_ARCHIVED_PROJECTS = 100`、`normalizeArchivedProjects()`、`archiveProject()` 纯函数，`desktop.json.archivedProjects` 只保存规范化绝对路径，与 `hiddenProjects` / `pinnedProjects` 分离。`main.cjs` 的 `projectRegistryState()` 返回 `archivedProjects`；`projects:archive` IPC 与 preload `archiveProject(path, archived)` 负责读写。归档当前活动工作区返回“当前工作区不能归档”，默认空间返回“默认空间不支持归档”；归档时清除置顶，置顶时解除归档，添加项目 / 恢复会话时解除归档，重绑时归档路径迁移到新路径，移除项目时同步清理归档。
+- 项目树交互：`.project-toggle` 只负责折叠 / 展开，`.project-name` 是非活动项目的直接切换入口；当前活动项目点击项目名折叠 / 展开，缺失目录禁用，流式输出或 shell 运行时拒绝切换。普通项目菜单新增“归档项目”，归档项目菜单改为“取消归档项目”；当前活动项目的归档项 disabled，title 为“当前工作区不能归档”。归档项目进入可折叠“已归档”区，排在普通项目和默认空间之间；归档组不参与置顶 / 上移 / 下移。
+- 归档区会话：`sidebarSessions`（全部非 pinned 会话）参与项目分组，`projectSessions` 只用于顶部计数，避免归档项目展开后无会话；归档项目点击项目名会自动取消归档并切到该项目。会话搜索结果仍按项目分组，归档结果带“已归档”标签。
+- 状态弹层：主进程新增 `resources:mcp-live-status`（调用 `readLiveMcpStatus()`），preload 暴露 `getMcpLiveStatus()`；弹层保留 `MCP` 已启用行，新增第 7 行“MCP 待处理”，优先读 live 状态：启用但非 connected 的服务器列出名称和“需重载 / 连接失败 / 需要登录 / 启动中 / 已断开 / 未检查”，超过 3 个显示“等 N 个”，live `errors` 聚合为“N 个连接错误”；无 live 时回退配置层的安装异常 / 预置未安装 / catalogErrors。打开弹层先渲染本地状态，再异步刷新 live，不阻塞首帧；Agent 重载后自动刷新资源列表。
+- 验证：`test/project-registry.test.mjs` 12/12，桌面测试 117/117，根 `npm run check` exit 0。
+- 隔离实例（`PISPIDER_HOME=C:\Users\Admin\AppData\Local\Temp\pispider-archive-test`，CDP 9350）：
+  - 归档 `Alpha` / `Beta` 后，归档区显示两个项目并分别保留“Alpha 任务 / Beta 任务”；单独归档 `Gamma` 时折叠高度 0，展开后高度 64px，组内显示 `Beta 任务`。
+  - 点击非活动项目名 `Beta` 后顶部工作区切到 `Beta`，`Beta` 行 active；当前活动 `Beta` 的项目菜单“归档项目”disabled，title 为“当前工作区不能归档”；直接调用 `archiveProject(Beta, true)` 返回 `当前工作区不能归档`。
+  - 点击归档区的 `Alpha` 项目名后自动取消归档并切到 `Alpha`，归档区消失，项目树为 `Alpha（active） / Beta / 默认空间`。
+  - 归档 `Beta` 后重绑到 `Gamma`，`archivedProjects` 从 Beta 路径迁移为 Gamma 路径，`Gamma.aliases` 保留 Beta；归档区显示 `Gamma`，会话 `Beta 任务` 仍归组。取消归档后 `Gamma` 回到普通项目树。
+  - 项目筛选 / 搜索：搜索 `Beta` 时结果组为 `Gamma`，组头显示“已归档”标签，会话为 `Beta 任务`。
+  - 构造 `mcp.json` 中 `broken`（`cmd /c exit 1`）并重载 Agent：`getMcpLiveStatus()` 返回 `broken.state = "failed"`、`error = "MCP connection closed"`；状态弹层显示 `MCP 1 / 3 已启用` 和第 7 行 `MCP 待处理 broken（连接失败）`，value 使用 `.warn` 色，弹层不出界。
+- 真实 UI 截图：`.artifacts/project-archive.png`（归档区展开）、`.artifacts/status-mcp-pending.png`（MCP 待处理态）。
+
+### 未完成 / 限制
+
+- 顶部工作区菜单不列归档项目，归档项目只能从“已归档”区进入；归档组只列非 pinned 会话，归档项目的 pinned 会话仍留在置顶区。
+- 归档只改变项目树展示状态，不修改项目注册表、会话文件或历史 cwd；取消归档不会自动切换工作区。
+
+## 30. 会话归档与永久删除（2026-11-25）
+
+- 会话归档独立于项目归档：新增 `session-archive.cjs` 纯函数，`desktop.json.archivedSessions` 只保存 `sessions/` 内规范化绝对 `.jsonl` 路径，最多 500 条。`sessions:archive` / preload `archiveSession(path, archived)` 负责归档 / 取消归档；当前打开的会话拒绝归档，文件不存在或路径越界返回中文错误。取消归档不清除 `pinnedSessions`，归档期间 `listSessions()` 强制 `pinned:false`，恢复后原置顶状态回来。
+- 列表与搜索：`listSessions()` 先返回最多 80 条未归档会话，再追加按更新时间倒序的归档会话；`searchSessions()` 返回 `archived` 字段，归档会话仍可搜索。侧栏新增全局“已归档会话”区，显示数量与常驻“全部删除”按钮；归档会话从置顶区和项目树移出，不参与排序任务，打开标题后自动取消归档并恢复为当前会话。
+- 永久删除：`sessions:delete-archived` / preload `deleteArchivedSessions()` 只处理 `archivedSessions` 中的路径。删除前复用 `openConfirmDialog()`，kicker 为“会话”，正文明确“永久删除 .jsonl 和附件快照、无法恢复、当前打开的会话不会被删除”。逐条 `unlink`，`ENOENT` 计为 missing，其他失败保留归档记录并返回 failed / errors；删除成功的路径同步清理 `pinnedSessions`、`sessionOrder`、`sessionPermissions`、附件快照和 `archivedSessions`。当前会话即使被手工写入归档列表也会跳过并返回 `skipped`。
+- 单条删除同步补口：`deleteSessionFile()` 改用 `forgetSessionState()`，删除非当前会话时也清理置顶、手动顺序、权限和归档记录；当前会话保护不变。
+- 验证：`test/session-archive.test.mjs` 3/3，桌面测试 120/120，根 `npm run check` exit 0（biome 2575 文件、`tsc --noEmit`、browser-smoke 全过）。
+- 隔离实例（`PISPIDER_HOME=C:\Users\Admin\AppData\Local\Temp\pispider-session-archive-test`，CDP 9348）：
+  - 三个临时会话 `Alpha 归档一 / Beta 归档二 / Gamma 归档三`。Alpha、Beta 从置顶区归档后置顶区消失，`已归档会话` 显示 `2` 和“全部删除”，Beta/Gamma 继续存在于归档区；归档 `Gamma` 后归档计数为 3，项目和排序任务均不再显示归档会话。
+  - 归档 `Alpha` 后点击归档行标题，切换到 Alpha 并自动取消归档，toast 为“已打开归档会话并取消归档”；当前会话行归档按钮 `disabled`、title 为“当前会话不能归档”，直接调用 `archiveSession(current,true)` 返回“当前会话不能归档，请先切换到其他会话”。
+  - 点击“全部删除”后确认框标题“删除归档会话”、kicker “会话”、确认按钮“永久删除”；确认后 Beta/Gamma 的 `.jsonl` 被删除，当前 Alpha 保留，toast 为“永久删除 2 个归档会话”，`pinnedSessions` / `sessionOrder` 只剩 Alpha，`archivedSessions` 字段消失。
+  - 手工把当前 Alpha 写入 `archivedSessions` 后调用 `deleteArchivedSessions()`，返回 `deleted:0, skipped:1`，Alpha 文件仍存在，归档记录保留；再取消归档恢复普通列表。
+  - 搜索 `Beta` 返回 `archived:true` 的 1 条结果，结果行带取消归档按钮；排序任务只列 Alpha，归档 Beta 不出现；重启应用后 Gamma 仍在“已归档会话”，归档状态跨重启保留。
+- 真实 UI 截图：`.artifacts/session-archive.png`（两个归档会话、计数和常驻“全部删除”）、`.artifacts/session-archive-delete-confirm.png`（永久删除二次确认）。

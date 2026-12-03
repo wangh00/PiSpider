@@ -1,10 +1,10 @@
 # PiSpider 桌面端开发状态（唯一入口）
 
-更新时间：2026-11-23
+更新时间：2026-11-25
 
 本文是没有对话上下文的新会话接手本仓库的唯一入口：现状快照、接手指引、后续路线图、刻意不做清单。逐项能力四态对照见 [desktop-parity.md](desktop-parity.md)，验证记录见 [acceptance.md](acceptance.md)。
 
-## a. 现状快照（截至 2026-11-23）
+## a. 现状快照（截至 2026-11-25）
 
 ### 已落地能力
 
@@ -17,11 +17,21 @@
 | 正确性补口 | 用户 / 助手 / 工具结果图片消息统一渲染；消息高度缓存版本 5 带内容指纹，正文变更即失效；独立“恢复会话”导航（`/resume` / `Ctrl+Shift+K`） | [desktop-ui.md](desktop-ui.md) §5；[acceptance.md](acceptance.md) §9 |
 | 逐模型思考默认 | 模型弹层为当前模型选择启动默认档位，写入 `settings.json.modelThinkingLevels`；保存后重启 Agent 并同步当前会话，可清除回“跟随全局” | [desktop-parity.md](desktop-parity.md) §1；[acceptance.md](acceptance.md) §10 |
 | 会话手动排序 | 侧栏“排序任务”模式：置顶 / 最近分组，拖动 ≡ 或 `Alt+↑/↓` 调整，展示序写入 `desktop.json.sessionOrder`，普通视图按该序展示，支持恢复默认 | [desktop-ui.md](desktop-ui.md) §5；[acceptance.md](acceptance.md) §11 |
-| 高级 settings | 设置窗口“高级设置”卡：transport、HTTP proxy、shell path、defaultTools（纯名称 / `+` / `-`）、compaction 开关与 token 参数；写用户级 `settings.json`，保存后重启 Agent，逐模型压缩覆盖保留 | [desktop-parity.md](desktop-parity.md) §6；[acceptance.md](acceptance.md) §12 |
+| 高级 settings | 设置窗口“高级设置”卡：transport、HTTP proxy、shell path、defaultTools（纯名称 / `+` / `-`）、`sessionShareDestination`（auto / gist / radius）、compaction 开关与 token 参数；写用户级 `settings.json`，保存后重启 Agent，逐模型压缩覆盖保留 | [desktop-parity.md](desktop-parity.md) §6；[acceptance.md](acceptance.md) §12 / §20 |
+| `@` 文件内容搜索 | 输入框 `@` 同时匹配文件路径和内容；内容命中显示行号与摘要，路径命中仍直接插入 `@相对路径`；优先 `git grep --untracked`，非 Git 目录回退有界扫描 | [desktop-parity.md](desktop-parity.md) §2；[desktop-ui.md](desktop-ui.md) §5；[acceptance.md](acceptance.md) §21 |
+| 输入区文件附件 | 资源管理器拖入、`Ctrl+V` 粘贴文件或回形针选择任意文件，待发送区显示文件 chip（最多 8 个）；发送前复制到 `agent/attachments` 快照目录，prompt 使用快照路径，源文件移动 / 删除后仍可读；图片仍走 `prompt.images`（最多 4 张）；文件夹和不可读路径拦截，源文件失效时 chip 标记并阻止发送 | [desktop-parity.md](desktop-parity.md) §5；[acceptance.md](acceptance.md) §22 |
+| `/ps` 子命令补全 | 输入框 `/ps ` 列出根命令，`/ps rules `、`/ps skills `、`/ps prompt `、`/ps task ` 等继续列二级动作；选择后把完整命令写回输入框，支持前缀过滤和 `Enter` / `Tab` 插入；表与扩展 `PS_COMPLETION_VALUES` 有同步测试 | [desktop-parity.md](desktop-parity.md) §2；[acceptance.md](acceptance.md) §25 |
+| 自定义消息可见性 | Pi 自定义消息保留 `display` 语义：`display:false` 仍进入会话和模型上下文，但不进入桌面消息列表；可见自定义消息实时插入并按 `customType + timestamp` 去重 | [acceptance.md](acceptance.md) §26 |
+| 工作区选择与会话分组 | 启动默认在 `$PISPIDER_HOME/workspace` 新建任务，不再自动恢复上次会话；左栏顶部工作区按钮切换当前目录，项目树每个项目右侧 `+` 在该项目新建会话，默认空间固定保留；输入框工作区胶囊保留同一选择能力；项目行按会话 header 的 `cwd` 分组，会话缩进挂在项目下，权限按实际工作区路径解析 | [desktop-parity.md](desktop-parity.md) §2 / §5；[acceptance.md](acceptance.md) §27 |
+| 多项目工作区 | 项目树注册表写入 `desktop.json.projects`，支持重命名、上移 / 下移、项目级置顶、从项目树移除、单条 / 整体恢复、缺失目录重新绑定和项目名 / 路径筛选；目录不存在时标记并禁用切换 / 新建；重绑旧路径保留为 alias，历史会话继续归组；右栏代码与项目面板按当前工作区读取；项目信任按工作区路径保存，切换工作区后独立判断；会话搜索结果按项目分组 | [desktop-parity.md](desktop-parity.md) §2 / §4 / §6；[acceptance.md](acceptance.md) §28 |
+| 工作区归档与项目名切换 | `desktop.json.archivedProjects` 保存归档项目；项目菜单提供归档 / 取消归档，当前工作区禁止归档；归档区可折叠，归档会话仍显示并按项目分组，搜索结果带“已归档”标签；非活动项目名点击直接切换工作区，当前活动项目名点击折叠 / 展开；状态弹层新增“MCP 待处理”，从 Agent live 状态列出失败 / 需重载 / 需登录服务器和连接错误 | [desktop-parity.md](desktop-parity.md) §2 / §4；[desktop-ui.md](desktop-ui.md) §5；[acceptance.md](acceptance.md) §29 |
+| 会话归档与永久删除 | 会话行提供归档 / 取消归档，当前会话禁止归档；归档会话进入左栏独立“已归档会话”区，显示数量与常驻“全部删除”，不参与置顶和手动排序；打开归档会话自动取消归档；“全部删除”二次确认后永久删除归档 `.jsonl` 和附件快照，当前会话始终跳过，并清理置顶 / 手动序 / 权限 / 归档记录；`archivedSessions` 上限 500，重启保留 | [desktop-parity.md](desktop-parity.md) §2；[desktop-ui.md](desktop-ui.md) §5；[desktop-runtime-contract.md](desktop-runtime-contract.md)；[acceptance.md](acceptance.md) §30 |
+| 对话中途询问用户选择 | `ask_user` 工具提供 2–6 个方向、可自定义输入；模型在多个可行路径会改变实现 / 范围 / 交付物时调用，`ctx.ui.select` 阻塞等待桌面选择框，结果作为 tool result 返回后继续当前回合；取消不猜测，只写当前分支 | [desktop-parity.md](desktop-parity.md) §5；[acceptance.md](acceptance.md) §23 |
+| 危险操作守卫 | `tool_call` 在工具执行前拦截危险 shell 命令与受保护路径写入，弹“允许一次 / 本会话总是允许 / 阻止”；会话级缓存，无 UI 时默认阻止；`PISPIDER_GUARD=0` 可关 | [desktop-parity.md](desktop-parity.md) §5；[acceptance.md](acceptance.md) §24 |
 | doctor 日志导出 | 状态窗口“导出诊断”生成脱敏文本报告：应用 / 运行时信息、环境诊断、最近 400 条运行时日志（agent stderr、runtime 状态与退出事件）；移除认证原始输出并屏蔽常见密钥形态 | [desktop-parity.md](desktop-parity.md) §6；[acceptance.md](acceptance.md) §13 |
 | core 版本同步 | `scripts/pispider-version.mjs --check` 校验 launcher / packaged stager / desktop CORE_VERSION 三处一致；`npm run pispider:core-version -- <x.y.z>` 一次更新三处；根 `npm run check` 与 `pispider:check` 已接入；根 / 桌面 `package.json` 补 `author` | [desktop-parity.md](desktop-parity.md) §7；[acceptance.md](acceptance.md) §14 |
 | 打包版 MCP npm | 构建时随包 npm 10.9.8 + 依赖与许可证；打包版安装优先由 `PiSpider.exe`（`ELECTRON_RUN_AS_NODE=1`）执行 `resources/npm/bin/npm-cli.js`，其次系统 PATH npm，均缺失时中文降级；`chrome-devtools-mcp` 可在无 Node/npm 的 PATH 下安装并连接 | [desktop-parity.md](desktop-parity.md) §7；[acceptance.md](acceptance.md) §15 |
-| 会话树切换节点 | 会话树节点新增“切换到此节点”，通过 RPC `navigate_tree` 在同一会话文件内移动 leaf；原分支保留，目标为用户消息时原消息回填输入框；不新建会话文件 | [desktop-parity.md](desktop-parity.md) §2；[acceptance.md](acceptance.md) §16 |
+| 会话树切换节点 | 会话树节点“切换到此节点”通过 RPC `navigate_tree` 在同一会话文件内移动 leaf；原分支保留，目标为用户消息时原消息回填输入框；切换前可选“摘要旧分支”，传 `summarize: true` 后再切换 | [desktop-parity.md](desktop-parity.md) §2；[acceptance.md](acceptance.md) §16 / §24 |
 | MCP 逐工具调用态 | MCP 面板从 `tool_execution_start/update/end` 派生本次运行的逐工具状态：运行中 / 成功 / 失败 / 次数 / 耗时 / 最近错误；服务器声明的工具健康态仍缺上游字段 | [desktop-parity.md](desktop-parity.md) §4；[acceptance.md](acceptance.md) §16 |
 | 自定义主题与动效 | 设置页“外观主题”卡导入 JSON 主题，支持亮 / 暗两套颜色 palette，只允许 22 个 `tokens.css` 颜色变量；导入后立即同步主窗口与二次窗口并持久化到 `desktop.json`，可一键恢复内置主题；两套 CSS 的硬编码动效时长统一收口到 `--motion-fast` / `--motion-base` / `--motion-panel` | [desktop-ui.md](desktop-ui.md) §4.2 / §5；[acceptance.md](acceptance.md) §17 |
 | UI 组件测试与截图基线 | 主题卡抽成 `renderer/theme-card.js`，4 项 HTML 单测覆盖内置 / 自定义 / 单 palette / 转义；`ui:baseline` 用真实 `tokens.css` + `panel.css` 生成 5 张 Electron 截图（内置亮暗、自定义亮暗、360px 窄宽）及尺寸报告 | [desktop-ui.md](desktop-ui.md) §5；[ui-baseline/README.md](ui-baseline/README.md)；[acceptance.md](acceptance.md) §18 |
@@ -37,8 +47,8 @@
 | Mermaid 裁剪运行时 | 12.3.0 | `vendor/mermaid`，仅保留 flowchart / sequence |
 | Pi core | 1.5.2 | CORE_VERSION 三处：`scripts/pispider-launcher.mjs`、`apps/pispider-desktop/scripts/prepare-packaged-runtime.mjs`、`apps/pispider-desktop/packaged-runtime.cjs`；由 `npm run check:core-version` 校验一致 |
 | 本机 Node / npm | Node v22.23.2 / npm 10.9.8（本机实测） | engines 要求 `>=22.19.0`，满足；打包实例不依赖系统 Node |
-| 桌面测试 | 71/71 通过 | `apps/pispider-desktop` node 测试，最近记录 2026-11-22 |
-| 扩展包测试 | 45 tests / 44 pass / 1 skipped / 0 fail | `pispider:test`，最近记录 2026-11-20 |
+| 桌面测试 | 117/117 通过 | `apps/pispider-desktop` node 测试，最近记录 2026-11-25 |
+| 扩展包测试 | 60 tests / 59 pass / 1 skipped / 0 fail | `pispider:test`，最近记录 2026-11-23 |
 
 ### 产物与 staging
 
@@ -56,7 +66,7 @@
 4. [development.md](development.md) — 环境准备、启动、打包、测试流程。
 5. [desktop-ui.md](desktop-ui.md) — UI 信息架构、视觉基线与性能方向。
 6. [commands.md](commands.md) — `/ps` 命令、`ps_task`、数据目录与环境变量速查。
-7. [acceptance.md](acceptance.md) — 验证记录；先读最新条目（§19 Windows NSIS 自动更新通道，2026-11-22；§18 Windows portable 与 UI 截图基线，2026-11-20；§17 自定义主题与动效统一，2026-11-20；§16 会话树切换节点与 MCP 逐工具调用态，2026-11-20；§15 打包版 MCP npm 方案，2026-11-20；§14 CORE_VERSION 同步与 author，2026-11-20；§13 doctor 日志导出，2026-11-20；§12 高级 settings，2026-11-20；§11 会话手动排序，2026-11-20；§10 逐模型默认思考档位，2026-11-20；§9 正确性补口与版本控制，2026-11-20），历史条目不作为现状依据。
+7. [acceptance.md](acceptance.md) — 验证记录；先读最新条目（§29 左栏归档、项目名切换与 MCP 待处理，2026-11-25；§28 多项目工作区与逐工作区信任，2026-11-24；§27 工作区与会话分组，2026-11-23；§26 自定义消息 `display:false` 可见性，2026-11-23；§25 `/ps` 子命令补全，2026-11-23；§24 危险操作守卫与会话树摘要，2026-11-23；§23 `ask_user`，2026-11-23；§21 `@` 内容搜索，2026-11-23；§20 `/share` 分享目的地，2026-11-23；§19 Windows NSIS 自动更新通道，2026-11-22；§18 Windows portable 与 UI 截图基线，2026-11-20；§17 自定义主题与动效统一，2026-11-20；§16 会话树切换节点与 MCP 逐工具调用态，2026-11-20；§15 打包版 MCP npm 方案，2026-11-20；§14 CORE_VERSION 同步与 author，2026-11-20；§13 doctor 日志导出，2026-11-20；§12 高级 settings，2026-11-20；§11 会话手动排序，2026-11-20；§10 逐模型默认思考档位，2026-11-20；§9 正确性补口与版本控制，2026-11-20），历史条目不作为现状依据。
 
 补充参考：[architecture.md](architecture.md)（分层与 RPC 链路）、[desktop-runtime-contract.md](desktop-runtime-contract.md)（RPC 契约）、[apps/pispider-desktop/README.md](../apps/pispider-desktop/README.md)（Electron 运行链路与 IPC）。
 
@@ -81,15 +91,15 @@
 
 ### 检查与测试命令（五项）
 
-最近一次记录见 acceptance.md §19（2026-11-22）；改动后应复跑：
+最近一次记录见 acceptance.md §29（2026-11-25）；改动后应复跑：
 
 | # | 命令 | 最近记录结果 |
 | --- | --- | --- |
 | 1 | 根目录 `npm run check` | exit 0 |
 | 2 | 根目录 `npm run pispider:check` | exit 0 |
-| 3 | 根目录 `npm run pispider:test` | 45 tests / 44 pass / 1 skipped / 0 fail |
+| 3 | 根目录 `npm run pispider:test` | 60 tests / 59 pass / 1 skipped / 0 fail |
 | 4 | 根目录 `node --test scripts/pispider-launcher.test.mjs scripts/pispider-migrate.test.mjs` | 14/14 pass |
-| 5 | `cd apps/pispider-desktop; npm test` | 71/71 pass |
+| 5 | `cd apps/pispider-desktop; npm test` | 117/117 pass |
 
 桌面端没有完整 UI 自动化测试；主题卡已有组件级 HTML 单测与 5 张截图基线，其余 UI 改动仍需实际启动 Electron 覆盖主窗口、输入框发送 / 停止、二次窗口与对应面板读写（[development.md](development.md) §8）。
 
@@ -140,7 +150,7 @@
 
 | # | 事项 | 阻塞依赖 | 理由 / 判定 |
 | --- | --- | --- | --- |
-| P1-5 | `/share` Radius artifact 与分享目的地设置（Gist 路径已接） | 部分上游阻塞：Radius 分享路径上游未接；目的地字段 `sessionShareDestination` schema 已存在，目的地选择 UI 可桌面写配置 | 分享链路完整性 |
+| P1-5 | `/share` Radius artifact（分享目的地已接） | 部分完成：`sessionShareDestination` 已进高级设置，`auto` / `gist` 走私有 Gist，`radius` 明确报未接入；Radius artifact 仍阻塞上游 | 分享链路完整性 |
 | P1-6 | 会话树节点删除 / 排序 | 排序已完成（2026-11-20）；切换节点已完成（2026-11-20）；节点删除上游阻塞：RPC 与 session-manager 均无 entry 删除 / 重排 API | 侧栏“排序任务”模式拖动或 `Alt+↑/↓` 调整，展示序持久化到 `desktop.json.sessionOrder`；会话树节点支持“切换到此节点”，通过 RPC `navigate_tree` 在同一会话文件内移动 leaf，原分支保留；整文件删除已是桌面自有文件操作 |
 | P1-7 | 逐模型思考档位 UI | 无（已完成 2026-11-20） | 模型弹层内选择当前模型启动默认档位，写 `settings.json.modelThinkingLevels`，保存后重启并同步当前会话；可清除 |
 | P1-8 | 高级 settings：proxy / transport / shell / 细粒度 allowlist / compaction 参数 | 无（已完成 2026-11-20） | 设置窗口“高级设置”卡读写用户级 `settings.json`；保存校验 proxy / transport / shell / defaultTools / compaction，成功后重启 runtime 并保留会话；`compaction.modelOverrides` 原样保留，项目级同名键仍可覆盖 |
@@ -148,6 +158,8 @@
 | P1-9 | CORE_VERSION 1.5.2 三处同步升级流程 + 两个 `package.json` 缺失 `author` 的构建警告 | 无（已完成 2026-11-20） | 新增 `scripts/pispider-version.mjs`：`--check` 比对三处并接入根 `check` / `pispider:check`，`--set` 由 `npm run pispider:core-version -- <x.y.z>` 调用；根与桌面 package.json 已补 `author: wangh00` |
 | P1-10 | 打包版 stdio 预置 MCP 的 npm 方案 | 无（已完成 2026-11-20） | A+B：构建时随包 npm 10.9.8（含依赖与 LICENSE），安装优先 `resources/npm/bin/npm-cli.js` + `ELECTRON_RUN_AS_NODE=1`，系统 PATH npm 兜底；无 Node/npm 的 PATH 下已实测安装 `chrome-devtools-mcp@1.13.0` 并连接 33 个工具 |
 | P1-11 | doctor 日志导出 | 无（已完成 2026-11-20） | 状态窗口“导出诊断”写脱敏文本报告，含应用 / 运行时信息、环境诊断和最近 400 条 runtime 日志；导出前移除 auth 原始输出并做密钥形态屏蔽 |
+| P1-12 | 多项目工作区：项目树持久化、右栏跟随、逐工作区信任 | 无（已完成 2026-11-24） | `desktop.json.projects` 保存项目树，支持重命名 / 排序 / 项目级置顶 / 移除 / 单条与整体恢复、缺失目录重绑、项目名或路径筛选；重绑保留旧路径 alias，历史会话继续归组；空项目显示占位；会话搜索按项目分组；右栏代码、Git 变更和项目文件读取按当前工作区；`projectTrust` 改为按工作区路径保存，runtime 启动按目标目录带 `--approve` / `--no-approve` |
+| P1-13 | 桌面状态聚合与界面密度 | 无（已完成 2026-11-24） | 标题栏状态胶囊改为可点击弹层，聚合 Agent、工作区、会话、排队、MCP 和更新状态；`desktop.json.uiDensity` 支持舒适 / 紧凑，主窗口与二次窗口同步，设置页和命令面板都可切换 |
 
 ### P2：打磨与外部分发
 

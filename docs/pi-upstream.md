@@ -44,6 +44,8 @@ PiSpider 不是 Pi 的 fork 补丁集合。它通过 Pi 的公开扩展 API 增�
 - `resources_discover`：把 `$PISPIDER_HOME/skills` 暴露给 Pi；
 - `/ps`：产品命令入口；
 - `ps_task`：分支感知的任务状态工具，支持 `reroute` 记录单点边界和替代路径；
+- `ask_user`：通过 Pi 扩展 UI 的 `ctx.ui.select` 阻塞等待用户选择方向，选中后继续当前回合；
+- `tool_call`：在工具执行前拦截危险 shell 命令和受保护路径写入，通过 `ctx.ui.select` 询问“允许一次 / 本会话总是允许 / 阻止”；
 - `session_start`、`session_tree`：刷新配置、任务状态和状态栏。
 
 Pi 的 `preamble`、`rules` 等 section 不被替换。产品层只追加内容，不删除 Pi 的安全约束。
@@ -70,6 +72,10 @@ Pi 的 `preamble`、`rules` 等 section 不被替换。产品层只追加内容�
 ### 3.4 任务状态与回退
 
 `ps_task` 的结果写入 `details.pispiderTask`，通过 Pi 的 `ctx.sessionManager.getBranch()` 沿当前分支重建。`/ps rewind` 使用 Pi 的 fork 能力，回退后任务状态跟随分支，原分支保留。
+
+`ask_user` 使用 `ctx.ui.select`、必要时 `ctx.ui.input`，通过 Pi 的扩展 UI 请求阻塞等待桌面端或 TUI 的响应。它不调用 TUI 专用的 `ctx.ui.custom`，因此在 RPC 桌面端可用；选择结果只写入当前分支，不自动创建新分支。
+
+危险操作守卫使用 `tool_call` 的公开事件；命中后同样走 `ctx.ui.select`，不修改工具定义或 Pi core。桌面树切换的 `summarize` 使用上游 `navigate_tree` RPC 既有字段，桌面只增加请求参数和 120 秒等待上限。
 
 ### 3.5 启动器与运行时隔离
 

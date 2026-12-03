@@ -215,9 +215,11 @@ packages/pispider/resources/prompts/
 
 入口：
 
-- `packages/pispider/src/index.js`：注册事件、`/ps` 和 `ps_task`；
+- `packages/pispider/src/index.js`：注册事件、`/ps`、`ps_task`、`ask_user` 和危险操作守卫；
+- `src/tool-guard.js`：`tool_call` 守卫、危险命令 / 受保护路径判定；
 - `src/commands.js`：`/ps` 子命令；
 - `src/tool.js`：`ps_task` 定义与参数；
+- `src/ask-user.js`：`ask_user` 交互选择工具定义；
 - `src/prompts.js`：提示组合；
 - `src/rules.js`、`src/skills.js`：数据管理。
 

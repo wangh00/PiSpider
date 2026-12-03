@@ -24,6 +24,8 @@
 | `/ps reload` | 让 Pi 重新发现 Skill 等资源 |
 | `/ps help` | 命令帮助 |
 
+桌面端输入 `/ps ` 会列出根子命令；继续输入 `/ps rules `、`/ps skills `、`/ps prompt `、`/ps task ` 等会列出二级动作，`/ps prompt reset ` 还会列出 `core` / `workflow` / `js` / `app`。候选表与扩展导出的 `PS_COMPLETION_VALUES` 由桌面单测做集合对比。
+
 ## 桌面内置斜杠命令
 
 输入框中以 `/` 开头的单段文本会先由桌面层解析：命中内置命令时在本地执行，不发给模型；扩展、提示模板和技能命令仍来自 RPC `get_commands`，不被本地拦截，经 prompt 原样执行。
@@ -37,7 +39,7 @@
 | `/scoped-models` | 编辑模型循环切换范围 | 无参 | 打开模型作用域编辑器 |
 | `/export` | 导出会话（默认 HTML，可指定 `.html` / `.jsonl` 路径） | `[路径]` | 无参导出 HTML；`.jsonl` 结尾导出 JSONL；`.html` 结尾导出到指定绝对路径；其他扩展名 toast 报错；成功后 toast 显示导出路径 |
 | `/import` | 导入 JSONL 会话 | `[路径]` | 无参弹出文件选择对话框；有参从指定路径导入 |
-| `/share` | 分享会话到 GitHub Gist | 无参 | 分享到私有 Gist，成功后 toast 展示预览链接 |
+| `/share` | 分享会话（按高级设置中的目的地） | 无参 | `auto` / `gist` 走私有 Gist，成功后 toast 展示预览链接；`radius` 提示桌面端尚未接入 |
 | `/bug` | 反馈问题 | `[描述]` | 在浏览器打开 GitHub issue 新建页，body 预填描述与平台 / Electron / Node / 工作区信息 |
 | `/copy` | 复制最后一条助手回复 | 无参 | 复制最后一条助手回复到剪贴板；没有可复制回复时 toast 提示 |
 | `/name` | 设置会话名称 | `<名称>` | 有参重命名当前会话；无参打开会话窗口并提示重命名入口 |
@@ -60,7 +62,7 @@
 - 未知命令：既不在内置表、也不在 RPC 命令表时，toast「未知命令 /xxx，输入 / 查看可用命令」，保留输入内容不发送；判断前会先等待 RPC 命令加载完成。
 - 路径形态不算命令：`/etc/hosts` 这类含 `/` 或 `.` 的路径、多行文本、数字开头或非法 token 都按普通 prompt 原样发送。
 - 插话路径同样拦截：`Ctrl+Enter` 插话时先走同一套命令解析，内置命令本地执行，不当插话文本发出。
-- 内置命令带图片附件时 toast「命令不能附加图片」，不执行。
+- 内置命令带图片或文件附件时 toast「命令不能附加附件」，不执行。
 
 ## `ps_task` 工具
 
@@ -79,6 +81,25 @@
 阶段：`intake`、`plan`、`execute`、`observe`、`verify`、`done`、`blocked`。
 
 状态保存在 tool result 的 `details.pispiderTask` 中，并按当前 Pi 分支重建。
+
+## `ask_user` 工具
+
+| 参数 | 作用 |
+| --- | --- |
+| `question` | 一个聚焦问题 |
+| `options` | 2–6 个具体方向 |
+| `allowCustom` | 是否显示“其他（手动输入）”，默认开启 |
+
+模型在多个方向会改变实现、范围或交付物时调用。工具通过 `ctx.ui.select` 阻塞等待用户选择，选中项作为 tool result 返回后继续当前回合；取消时不猜测。结果只写入当前分支，不自动 fork。RPC 桌面端复用现有扩展 UI 模态框。
+
+## 危险操作守卫
+
+扩展监听 `tool_call`，在工具执行前检查：
+
+- `bash` / `powershell` 命令：递归删除、磁盘格式化、关机 / 重启、`git reset --hard`、`git clean -fdx`、强制推送、放宽系统权限、fork 炸弹；
+- `write` / `edit` 路径：`.env`、`.git`、`node_modules`、`.ssh`、`.aws`、`.npmrc`、私钥、`credentials`、`secrets`，以及工作区外路径。
+
+命中后通过 `ctx.ui.select` 询问“允许一次 / 本会话总是允许 / 阻止”。会话级授权按规则或路径缓存，`session_start` 清空；无 UI 时默认阻止并返回原因。设置 `PISPIDER_GUARD=0` 可关闭。守卫不改变桌面既有三档权限，只补充逐次确认和路径保护。
 
 ## 数据目录
 
