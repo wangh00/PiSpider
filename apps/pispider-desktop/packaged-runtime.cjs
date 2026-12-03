@@ -13,7 +13,7 @@ const LAUNCHER_DIR = "launcher";
 const RUNTIME_DIR = "runtime";
 // Must stay in sync with CORE_VERSION in scripts/pispider-launcher.mjs and the
 // prepare-packaged-runtime.mjs staging layout.
-const CORE_VERSION = "1.5.2";
+const CORE_VERSION = "1.7.0";
 
 /**
  * Resolve the on-disk layout expected under the Electron resources directory.
@@ -86,6 +86,7 @@ function mcpNpmUnavailableMessage() {
 }
 
 module.exports = {
+  CORE_VERSION,
   resolvePackagedLayout,
   buildNodeSpawn,
   detectNpmCli,

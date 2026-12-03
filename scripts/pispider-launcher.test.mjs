@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   buildLaunchPlan,
   CORE_SPEC,
+  CORE_VERSION,
   computerUseExtensionPath,
   coreCliPath,
   describeLaunch,
@@ -86,7 +87,7 @@ test("cached core runtime is reused", () => {
   assert.equal(plan.mode, "runtime");
   assert.deepEqual(plan.args, [cachedCli, "-e", packageRoot]);
   assert.equal(plan.cacheRoot, cacheRoot);
-  assert.match(describeLaunch(plan), /cached core 1\.5\.2/);
+  assert.match(describeLaunch(plan), new RegExp(`cached core ${CORE_VERSION.replaceAll(".", "\\.")}`));
 });
 
 test("missing runtime creates an npm install plan outside the workspace", () => {

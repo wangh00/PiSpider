@@ -4,7 +4,7 @@
 //   launcher/scripts/run-pispider.mjs
 //   launcher/scripts/pispider-launcher.mjs
 //   launcher/packages/pispider/{package.json,src/,resources/,vendor/}
-//   runtime/core-1.5.2/... (complete copy of the per-version core cache).
+//   runtime/core-<CORE_VERSION>/... (complete copy of the per-version core cache).
 //   npm/ (npm 10.9.8 CLI plus its node_modules dependencies).
 //   The versioned subdirectory keeps the bundled node_modules out of the
 //   extraResources source root, which electron-builder excludes by default.
@@ -20,7 +20,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { resolveHome } from "../../../packages/pispider/src/home.js";
 
-const CORE_VERSION = "1.5.2";
+const CORE_VERSION = "1.7.0";
 const BUNDLED_NPM_VERSION = "10.9.8";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));

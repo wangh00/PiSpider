@@ -16,6 +16,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const {
+  CORE_VERSION,
   resolvePackagedLayout,
   buildNodeSpawn,
   detectNpmCli,
@@ -41,7 +42,7 @@ test("resolvePackagedLayout maps resources to launcher closure and runtime cache
   );
   assert.equal(
     layout.coreCacheRoot,
-    path.join(layout.resourcesRoot, "runtime", "core-1.5.2"),
+    path.join(layout.resourcesRoot, "runtime", `core-${CORE_VERSION}`),
   );
   assert.equal(layout.npmCliPath, path.join(layout.resourcesRoot, "npm", "bin", "npm-cli.js"));
 });
@@ -137,7 +138,7 @@ test("mcpNpmUnavailableMessage returns the readable Chinese fallback", () => {
 });
 
 test("bundled launcher closure resolves the cached core in runtime mode", async (t) => {
-  const realCacheRoot = path.join(homedir(), ".pispider", "runtime", "core-1.5.2");
+  const realCacheRoot = path.join(homedir(), ".pispider", "runtime", `core-${CORE_VERSION}`);
   const realCli = path.join(
     realCacheRoot,
     "node_modules",

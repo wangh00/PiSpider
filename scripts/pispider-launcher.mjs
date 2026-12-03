@@ -4,7 +4,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { isComputerUseEnabled, resolveHome } from "../packages/pispider/src/home.js";
 
-export const CORE_VERSION = "1.5.2";
+export const CORE_VERSION = "1.7.0";
 export const CORE_SPEC = `@earendil-works/pi-coding-agent@${CORE_VERSION}`;
 export const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
