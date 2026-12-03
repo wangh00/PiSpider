@@ -4,7 +4,12 @@
 //   launcher/scripts/run-pispider.mjs
 //   launcher/scripts/pispider-launcher.mjs
 //   launcher/packages/pispider/{package.json,src/,resources/,vendor/}
-//   runtime/core-<CORE_VERSION>/... (complete copy of the per-version core cache).
+//   runtime/core-<CORE_VERSION>/... (copy of the per-version core cache, with
+//     node_modules/@earendil-works/pi-coding-agent/dist replaced by the local
+//     build so the packaged app carries the PiSpider core delta: navigate_tree
+//     RPC and mcp_status live state. The overlay self-retires: once upstream
+//     ships the delta, the official package already contains the markers and
+//     the overlay is skipped.)
 //   npm/ (npm 10.9.8 CLI plus its node_modules dependencies).
 //   The versioned subdirectory keeps the bundled node_modules out of the
 //   extraResources source root, which electron-builder excludes by default.
@@ -76,6 +81,35 @@ function resolveNpmPackageRoot() {
 	fail(`npm CLI package not found; build with npm ${BUNDLED_NPM_VERSION} so npm_execpath is available. Tried: ${candidates.join(", ")}`);
 }
 
+const corePackageRel = path.join("node_modules", "@earendil-works", "pi-coding-agent");
+// RPC-mode strings that only exist in the PiSpider delta; upstream v1.7.0 has neither.
+const deltaMarkers = ["mcp_status", "summaryEntryId"];
+
+function readStagedRpcMode(coreRoot) {
+	const rpcModePath = path.join(coreRoot, corePackageRel, "dist", "modes", "rpc", "rpc-mode.js");
+	requireExisting(rpcModePath, "staged core rpc-mode module");
+	return readFileSync(rpcModePath, "utf8");
+}
+
+// The official npm cache lacks the PiSpider core delta; replace its dist with the
+// local build (same CORE_VERSION, so the cached node_modules deps stay valid).
+async function overlayLocalCoreBuild(stagedCoreRoot) {
+	const localPkgRoot = path.join(repoRoot, "packages", "coding-agent");
+	const localDist = path.join(localPkgRoot, "dist");
+	requireExisting(path.join(localDist, "bundle", "cli.js"), "local core build; run npm run build first");
+	const localVersion = JSON.parse(readFileSync(path.join(localPkgRoot, "package.json"), "utf8")).version;
+	if (localVersion !== CORE_VERSION) {
+		fail(`local core build is ${localVersion}, expected ${CORE_VERSION}; sync CORE_VERSION and rebuild`);
+	}
+	if (deltaMarkers.every((marker) => readStagedRpcMode(stagedCoreRoot).includes(marker))) {
+		console.error("  official core already ships the PiSpider delta; overlay skipped");
+		return;
+	}
+	const stagedDist = path.join(stagedCoreRoot, corePackageRel, "dist");
+	await rm(stagedDist, { recursive: true, force: true });
+	await copyEntry(localDist, stagedDist);
+}
+
 async function main() {
 	const sourceScriptsDir = path.join(repoRoot, "scripts");
 	const sourcePispiderPkg = path.join(repoRoot, "packages", "pispider");
@@ -129,6 +163,9 @@ async function main() {
 	console.error("Staging core runtime cache:");
 	await copyEntry(coreCacheSource, path.join(runtimeStage, `core-${CORE_VERSION}`));
 
+	console.error("Overlaying local core build (PiSpider delta):");
+	await overlayLocalCoreBuild(path.join(runtimeStage, `core-${CORE_VERSION}`));
+
 	console.error(`Staging bundled npm CLI (${npmSource}):`);
 	await copyEntry(npmSource, npmStage);
 
@@ -179,6 +216,14 @@ async function selfTest() {
 	const stagedTestDir = path.join(stagedPkgRoot, "test");
 	if (existsSync(stagedTestDir)) {
 		fail(`staged pispider package must exclude test/: ${stagedTestDir}`);
+	}
+
+	// The packaged core must carry the PiSpider delta, via overlay or upstream.
+	const stagedRpcMode = readStagedRpcMode(stagedCoreRoot);
+	for (const marker of deltaMarkers) {
+		if (!stagedRpcMode.includes(marker)) {
+			fail(`staged core lacks PiSpider delta marker "${marker}"; local build overlay did not take effect`);
+		}
 	}
 
 	console.error("Self-test passed: launcher closure, runtime cache and npm CLI are complete.");
