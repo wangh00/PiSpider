@@ -29,6 +29,10 @@ function commandSegments(command) {
     .filter(Boolean);
 }
 
+function normalizeCommandKey(command) {
+  return String(command ?? "").trim().replace(/\s+/g, " ");
+}
+
 function tokens(segment) {
   return segment.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
 }
@@ -36,8 +40,17 @@ function tokens(segment) {
 function hasRecursiveRm(command) {
   for (const segment of commandSegments(command)) {
     let list = tokens(segment);
-    while (list[0] === "sudo" || /^[A-Za-z_][A-Za-z0-9_]*=/.test(list[0] ?? "")) list = list.slice(1);
-    if (list[0] !== "rm") continue;
+    // Strip leading wrappers so `sudo/env/command rm` and `/bin/rm` are caught too.
+    while (
+      list[0] === "sudo" ||
+      list[0] === "command" ||
+      list[0] === "env" ||
+      /^[A-Za-z_][A-Za-z0-9_]*=/.test(list[0] ?? "")
+    ) {
+      list = list.slice(1);
+    }
+    const base = (list[0] ?? "").split(/[\\/]/).pop();
+    if (base !== "rm") continue;
     const flags = list.slice(1).filter((token) => token.startsWith("-"));
     if (flags.includes("--recursive")) return true;
     if (flags.some((flag) => /^-[^-]*[rR]/.test(flag))) return true;
@@ -46,12 +59,16 @@ function hasRecursiveRm(command) {
 }
 
 function hasRecursivePowerShellDelete(command) {
-  if (/\b-whatif\b/i.test(command)) return false;
-  return (
-    /(?:^|[;&|]\s*)(?:remove-item|ri)\b[^;|&\n]*?\s-recurse(?:\s|$)/i.test(command) ||
-    /(?:^|[;&|]\s*)(?:del|erase)\b[^;|&\n]*?\s\/s\b/i.test(command) ||
-    /(?:^|[;&|]\s*)(?:rd|rmdir)\b[^;|&\n]*?\s\/s\b/i.test(command)
-  );
+  // Judge each segment on its own: a trailing -WhatIf segment must not shield
+  // an earlier real recursive delete in the same command line.
+  return commandSegments(command).some((segment) => {
+    if (/(?:^|\s)-whatif\b(?!:\$false)/i.test(segment)) return false;
+    return (
+      /(?:^|[;&|{(]\s*)(?:remove-item|ri)\b[^;|&\n]*?\s-recurse(?:\s|$)/i.test(segment) ||
+      /(?:^|[;&|{(]\s*)(?:del|erase)\b[^;|&\n]*?\s\/s\b/i.test(segment) ||
+      /(?:^|[;&|{(]\s*)(?:rd|rmdir)\b[^;|&\n]*?\s\/s\b/i.test(segment)
+    );
+  });
 }
 
 const DANGEROUS_RULES = [
@@ -175,7 +192,9 @@ export function registerToolGuard(pi, runtime = {}) {
 
     if (SHELL_TOOLS.has(toolName)) {
       const danger = inspectDangerousCommand(input.command);
-      if (danger) hit = { ...danger, kind: "command", key: `command:${danger.id}` };
+      if (danger) {
+        hit = { ...danger, kind: "command", key: `command:${danger.id}:${normalizeCommandKey(input.command)}` };
+      }
     } else if (WRITE_TOOLS.has(toolName)) {
       const protection = inspectProtectedPath(input.path, ctx?.cwd || process.cwd());
       if (protection) hit = { ...protection, kind: "path", key: `path:${protection.path}` };

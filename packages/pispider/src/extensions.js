@@ -323,9 +323,11 @@ function parsePackageName(source) {
   const spec = source.slice(4);
   if (!spec) return null;
   if (spec.startsWith("@")) {
-    const parts = spec.split("@");
-    if (parts.length < 3) return null;
-    return `${parts[0]}@${parts[1]}`;
+    const slash = spec.indexOf("/");
+    if (slash < 0) return null;
+    const versionAt = spec.indexOf("@", slash + 1);
+    const name = versionAt < 0 ? spec : spec.slice(0, versionAt);
+    return name || null;
   }
   const name = spec.split("@")[0];
   return name || null;

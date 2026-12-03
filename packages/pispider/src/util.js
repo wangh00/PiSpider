@@ -23,7 +23,12 @@ export async function writeTextAtomic(target, content) {
   await mkdir(path.dirname(target), { recursive: true });
   const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
   await writeFile(tmp, content, "utf8");
-  await rename(tmp, target);
+  try {
+    await rename(tmp, target);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export async function writeJsonAtomic(target, value) {

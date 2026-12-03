@@ -295,7 +295,7 @@ async function main() {
   if (report.dryRun) process.stdout.write("\nDry run: no files were written.\n");
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch((error) => {
     process.stderr.write(`PiSpider config import failed: ${error.message}\n`);
     process.exitCode = 1;

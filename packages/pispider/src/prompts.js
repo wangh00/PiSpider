@@ -1,8 +1,8 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_PROMPT_NAMES, VERSION, homeLayout, packagePaths } from "./home.js";
 import { resolveDomain } from "./config.js";
-import { MAX_PROMPT_BYTES } from "./util.js";
+import { MAX_PROMPT_BYTES, writeTextAtomic } from "./util.js";
 
 const DOMAIN_LABEL = {
   auto: "auto",
@@ -15,17 +15,15 @@ export async function readPromptComponent(home, packageRoot, name) {
   const layout = homeLayout(home);
   const pkg = packagePaths(packageRoot);
   if (!DEFAULT_PROMPT_NAMES.includes(name)) throw new Error(`Unknown prompt component: ${name}`);
-  let source;
-  try {
-    source = await readFile(layout.promptFile(name), "utf8");
-  } catch (error) {
-    if (!error || error.code !== "ENOENT") throw error;
-    source = await readFile(path.join(pkg.prompts, `${name}.md`), "utf8");
+  let target = layout.promptFile(name);
+  if (!(await stat(target).catch(() => null))) {
+    target = path.join(pkg.prompts, `${name}.md`);
   }
-  if (Buffer.byteLength(source, "utf8") > MAX_PROMPT_BYTES) {
+  const info = await stat(target);
+  if (info.size > MAX_PROMPT_BYTES) {
     throw new Error(`Prompt component ${name} exceeds ${MAX_PROMPT_BYTES} bytes`);
   }
-  return source.trim();
+  return (await readFile(target, "utf8")).trim();
 }
 
 export async function resetPromptComponents(home, packageRoot, names = DEFAULT_PROMPT_NAMES) {
@@ -35,7 +33,7 @@ export async function resetPromptComponents(home, packageRoot, names = DEFAULT_P
   const reset = [];
   for (const name of names) {
     if (!DEFAULT_PROMPT_NAMES.includes(name)) throw new Error(`Unknown prompt component: ${name}`);
-    await writeFile(layout.promptFile(name), await readFile(path.join(pkg.prompts, `${name}.md`), "utf8"), "utf8");
+    await writeTextAtomic(layout.promptFile(name), await readFile(path.join(pkg.prompts, `${name}.md`), "utf8"));
     reset.push(name);
   }
   return reset;
@@ -50,7 +48,7 @@ export async function updatePromptComponent(home, name, content) {
   const layout = homeLayout(home);
   await mkdir(layout.prompts, { recursive: true });
   const target = layout.promptFile(name);
-  await writeFile(target, content, "utf8");
+  await writeTextAtomic(target, content);
   return { name, path: target, bytes: Buffer.byteLength(content, "utf8") };
 }
 

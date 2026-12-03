@@ -66,10 +66,11 @@ export async function listRules(home, activeRuleId = null) {
 export async function readRule(home, id) {
   validateId(id, "rule id");
   const file = path.join(assertSafeIdPath(homeLayout(home).rules, id), "RULE.md");
-  const raw = await readFile(file, "utf8");
-  if (Buffer.byteLength(raw, "utf8") > MAX_RULE_BYTES) {
+  const info = await stat(file);
+  if (info.size > MAX_RULE_BYTES) {
     throw new Error(`Rule ${id} exceeds ${MAX_RULE_BYTES} bytes`);
   }
+  const raw = await readFile(file, "utf8");
   const { data, body } = parseFrontmatter(raw);
   if (data.id && data.id !== id) throw new Error(`Rule ${id} declares a different id: ${data.id}`);
   if (!body.trim()) throw new Error(`Rule ${id} is empty`);

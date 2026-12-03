@@ -1,6 +1,7 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { writeTextAtomic } from "./util.js";
 
 export const VERSION = "0.1.0";
 export const DEFAULT_PROMPT_NAMES = ["core", "workflow", "js", "app"];
@@ -105,7 +106,7 @@ export async function ensureLayout(home, packageRoot, env = process.env) {
     } catch {
       const source = path.join(pkg.prompts, `${name}.md`);
       const content = await readFile(source, "utf8");
-      await writeFile(target, content, "utf8");
+      await writeTextAtomic(target, content);
     }
   }
 

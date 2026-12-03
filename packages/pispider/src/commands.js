@@ -103,17 +103,7 @@ export async function handlePsCommand(rawArgs, ctx, runtime, pi) {
     if (!ctx.sessionManager || typeof ctx.sessionManager.appendLabelChange !== "function") {
       throw new Error("当前会话不支持标签写入");
     }
-    const marker = ` ${targetId}`;
-    const at = rawArgs.indexOf(marker);
-    let label = at >= 0 ? rawArgs.slice(at + marker.length).trim() : "";
-    if (label.startsWith('"') && label.endsWith('"')) {
-      try {
-        label = JSON.parse(label);
-      } catch {
-        label = label.slice(1, -1);
-      }
-    }
-    if (typeof label !== "string") label = "";
+    const label = parts.slice(2).join(" ").trim();
     ctx.sessionManager.appendLabelChange(targetId, label || undefined);
     ctx.ui.notify(label ? `已标记 ${targetId}：${label}` : `已清除 ${targetId} 的标记`, "info");
     return;

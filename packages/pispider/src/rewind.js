@@ -20,8 +20,10 @@ export async function performRewind(args, ctx) {
   await ctx.waitForIdle();
   const users = findUserEntries(ctx.sessionManager.getBranch());
   if (users.length === 0) throw new Error("No user message is available to rewind");
-  const target = mode === "round" ? users[Math.max(0, users.length - 2)] : users[users.length - 1];
-  if (!target) throw new Error("No earlier user turn is available for round rewind");
+  if (mode === "round" && users.length < 2) {
+    throw new Error("No earlier user turn is available for round rewind");
+  }
+  const target = mode === "round" ? users[users.length - 2] : users[users.length - 1];
   ctx.ui.notify(
     `Rewinding ${mode === "once" ? "the latest turn" : "one round back"}; the original branch stays in the session tree.`,
     "info",

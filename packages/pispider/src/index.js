@@ -4,7 +4,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadConfig, resolveDomain } from "./config.js";
 import { commandCompletions, handlePsCommand } from "./commands.js";
-import { ensureLayout, homeLayout } from "./home.js";
+import { ensureLayout, homeLayout, resolveHome } from "./home.js";
 import { composePrompt } from "./prompts.js";
 import { readRule } from "./rules.js";
 import { createTaskState, reconstructTaskState } from "./task-state.js";
@@ -47,6 +47,25 @@ function findWindowsPowerShell() {
   throw new Error("未找到 PowerShell，可设置 PISPIDER_POWERSHELL 指向 pwsh.exe 或 powershell.exe");
 }
 
+function killChildTree(child) {
+  if (!child || child.killed) return;
+  if (process.platform === "win32" && child.pid) {
+    const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+      windowsHide: true,
+      stdio: "ignore",
+    });
+    killer.on("error", () => {
+      try {
+        child.kill();
+      } catch {}
+    });
+    return;
+  }
+  try {
+    child.kill();
+  } catch {}
+}
+
 function createWindowsPowerShellOperations() {
   const shell = findWindowsPowerShell();
   return {
@@ -65,7 +84,7 @@ function createWindowsPowerShellOperations() {
         });
         const onData = (chunk) => options.onData(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         const onAbort = () => {
-          child.kill();
+          killChildTree(child);
         };
         const cleanup = () => {
           options.signal?.removeEventListener("abort", onAbort);
@@ -136,7 +155,7 @@ function updateFooter(ctx, runtime) {
 }
 
 export default async function spiderBuddy(pi) {
-  const home = (await import("./home.js")).resolveHome();
+  const home = resolveHome();
   await ensureLayout(home, packageRoot);
   registerWindowsUserBash(pi);
   const runtime = {

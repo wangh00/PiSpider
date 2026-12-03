@@ -55,6 +55,7 @@ export function registerTaskTool(pi, runtime) {
       "When a reverse-engineering path is blocked, use ps_task action=reroute with boundary and fallbacks, then continue with the revised next action instead of abandoning or resetting the task.",
     ],
     parameters: TASK_PARAMETERS,
+    executionMode: "sequential",
 
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const current = reconstructTaskState(ctx.sessionManager.getBranch());

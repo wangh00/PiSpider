@@ -85,15 +85,42 @@ test("dangerous commands require confirmation and honor allow-once", async () =>
   assert.equal(calls.length, 2);
 });
 
-test("session approval suppresses repeated prompts for the same rule", async () => {
+test("session approval suppresses repeated prompts for the same command", async () => {
   const { handler, runtime, ctx, calls } = createGuard({ selectResult: ALLOW_SESSION });
   await handler({ toolName: "bash", input: { command: "git reset --hard HEAD~1" } }, ctx);
   assert.equal(calls.length, 1);
-  assert.ok(runtime.guardApprovals.has("command:git-reset-hard"));
+  assert.ok(runtime.guardApprovals.has("command:git-reset-hard:git reset --hard HEAD~1"));
 
-  const result = await handler({ toolName: "bash", input: { command: "git reset --hard HEAD~2" } }, ctx);
+  const result = await handler({ toolName: "bash", input: { command: "git reset --hard HEAD~1" } }, ctx);
   assert.equal(result, undefined);
   assert.equal(calls.length, 1);
+});
+
+test("session approval for one destructive command does not cover a different target", async () => {
+  const { handler, ctx, calls } = createGuard({ selectResult: ALLOW_SESSION });
+  await handler({ toolName: "bash", input: { command: "rm -rf build" } }, ctx);
+  assert.equal(calls.length, 1);
+
+  // A different target must prompt again instead of riding the earlier approval.
+  const result = await handler({ toolName: "bash", input: { command: "rm -rf /" } }, ctx);
+  assert.equal(result, undefined);
+  assert.equal(calls.length, 2);
+});
+
+test("a trailing -WhatIf segment does not shield an earlier real recursive delete", () => {
+  assert.equal(
+    inspectDangerousCommand("Remove-Item -Recurse C:\\real; Remove-Item -WhatIf C:\\fake").id,
+    "recursive-delete",
+  );
+  assert.equal(inspectDangerousCommand("Remove-Item -Recurse C:\\x -WhatIf"), null);
+});
+
+test("recursive delete detection sees through wrappers, paths and script blocks", () => {
+  assert.equal(inspectDangerousCommand("/bin/rm -rf /tmp/x").id, "recursive-delete");
+  assert.equal(inspectDangerousCommand("command rm -rf build").id, "recursive-delete");
+  assert.equal(inspectDangerousCommand("env FOO=bar rm -rf build").id, "recursive-delete");
+  assert.equal(inspectDangerousCommand("{ Remove-Item -Recurse C:\\x }").id, "recursive-delete");
+  assert.equal(inspectDangerousCommand("command -v rm"), null);
 });
 
 test("blocking or cancelling returns a visible block reason", async () => {
