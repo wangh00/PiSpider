@@ -1,6 +1,6 @@
 # PiSpider 桌面端开发状态（唯一入口）
 
-更新时间：2026-11-25
+更新时间：2026-12-03
 
 本文是没有对话上下文的新会话接手本仓库的唯一入口：现状快照、接手指引、后续路线图、刻意不做清单。逐项能力四态对照见 [desktop-parity.md](desktop-parity.md)，验证记录见 [acceptance.md](acceptance.md)。
 
@@ -45,10 +45,10 @@
 | Electron | 45.3.2 | `apps/pispider-desktop/package.json` devDependencies 精确锁版 |
 | electron-builder | 26.18.0 | 同上 |
 | Mermaid 裁剪运行时 | 12.3.0 | `vendor/mermaid`，仅保留 flowchart / sequence |
-| Pi core | 1.5.2 | CORE_VERSION 三处：`scripts/pispider-launcher.mjs`、`apps/pispider-desktop/scripts/prepare-packaged-runtime.mjs`、`apps/pispider-desktop/packaged-runtime.cjs`；由 `npm run check:core-version` 校验一致 |
+| Pi core | 1.7.0（v1.7.0 `fb0fe8235` + 上游 main 3 个漂移修复） | CORE_VERSION 三处：`scripts/pispider-launcher.mjs`、`apps/pispider-desktop/scripts/prepare-packaged-runtime.mjs`、`apps/pispider-desktop/packaged-runtime.cjs`；由 `npm run check:core-version` 校验一致；2026-12-03 升级入库（acceptance §32） |
 | 本机 Node / npm | Node v22.23.2 / npm 10.9.8（本机实测） | engines 要求 `>=22.19.0`，满足；打包实例不依赖系统 Node |
-| 桌面测试 | 117/117 通过 | `apps/pispider-desktop` node 测试，最近记录 2026-11-25 |
-| 扩展包测试 | 60 tests / 59 pass / 1 skipped / 0 fail | `pispider:test`，最近记录 2026-11-23 |
+| 桌面测试 | 120 tests / 119 pass / 1 skipped / 0 fail | `apps/pispider-desktop` node 测试，最近记录 2026-12-03（acceptance §32）；跳过项为真实 core 缓存集成用例（本机无缓存时按设计跳过） |
+| 扩展包测试 | 60 tests / 59 pass / 1 skipped / 0 fail | `pispider:test`，最近记录 2026-12-03（acceptance §32） |
 
 ### 产物与 staging
 
@@ -66,9 +66,9 @@
 4. [development.md](development.md) — 环境准备、启动、打包、测试流程。
 5. [desktop-ui.md](desktop-ui.md) — UI 信息架构、视觉基线与性能方向。
 6. [commands.md](commands.md) — `/ps` 命令、`ps_task`、数据目录与环境变量速查。
-7. [acceptance.md](acceptance.md) — 验证记录；先读最新条目（§29 左栏归档、项目名切换与 MCP 待处理，2026-11-25；§28 多项目工作区与逐工作区信任，2026-11-24；§27 工作区与会话分组，2026-11-23；§26 自定义消息 `display:false` 可见性，2026-11-23；§25 `/ps` 子命令补全，2026-11-23；§24 危险操作守卫与会话树摘要，2026-11-23；§23 `ask_user`，2026-11-23；§21 `@` 内容搜索，2026-11-23；§20 `/share` 分享目的地，2026-11-23；§19 Windows NSIS 自动更新通道，2026-11-22；§18 Windows portable 与 UI 截图基线，2026-11-20；§17 自定义主题与动效统一，2026-11-20；§16 会话树切换节点与 MCP 逐工具调用态，2026-11-20；§15 打包版 MCP npm 方案，2026-11-20；§14 CORE_VERSION 同步与 author，2026-11-20；§13 doctor 日志导出，2026-11-20；§12 高级 settings，2026-11-20；§11 会话手动排序，2026-11-20；§10 逐模型默认思考档位，2026-11-20；§9 正确性补口与版本控制，2026-11-20），历史条目不作为现状依据。
+7. [acceptance.md](acceptance.md) — 验证记录；先读最新条目（§32 上游 1.7.0 升级执行，2026-12-03；§31 批次入库与上游 1.7.0 评估，2026-12-03；§30 会话归档与永久删除，2026-11-25；§29 左栏归档、项目名切换与 MCP 待处理，2026-11-25；§28 多项目工作区与逐工作区信任，2026-11-24；§27 工作区与会话分组，2026-11-23；§26 自定义消息 `display:false` 可见性，2026-11-23；§25 `/ps` 子命令补全，2026-11-23；§24 危险操作守卫与会话树摘要，2026-11-23；§23 `ask_user`，2026-11-23；§21 `@` 内容搜索，2026-11-23；§20 `/share` 分享目的地，2026-11-23；§19 Windows NSIS 自动更新通道，2026-11-22；§18 Windows portable 与 UI 截图基线，2026-11-20；§17 自定义主题与动效统一，2026-11-20；§16 会话树切换节点与 MCP 逐工具调用态，2026-11-20；§15 打包版 MCP npm 方案，2026-11-20；§14 CORE_VERSION 同步与 author，2026-11-20；§13 doctor 日志导出，2026-11-20；§12 高级 settings，2026-11-20；§11 会话手动排序，2026-11-20；§10 逐模型默认思考档位，2026-11-20；§9 正确性补口与版本控制，2026-11-20），历史条目不作为现状依据。
 
-补充参考：[architecture.md](architecture.md)（分层与 RPC 链路）、[desktop-runtime-contract.md](desktop-runtime-contract.md)（RPC 契约）、[apps/pispider-desktop/README.md](../apps/pispider-desktop/README.md)（Electron 运行链路与 IPC）。
+补充参考：[architecture.md](architecture.md)（分层与 RPC 链路）、[desktop-runtime-contract.md](desktop-runtime-contract.md)（RPC 契约）、[apps/pispider-desktop/README.md](../apps/pispider-desktop/README.md)（Electron 运行链路与 IPC）、[pi-upstream-1.7.0-evaluation.md](pi-upstream-1.7.0-evaluation.md)（1.7.0 升级评估与执行记录、本地 core delta、打包 runtime delta 覆盖）。
 
 ### 环境事实
 
@@ -91,7 +91,7 @@
 
 ### 检查与测试命令（五项）
 
-最近一次记录见 acceptance.md §29（2026-11-25）；改动后应复跑：
+最近一次记录见 acceptance.md §32（2026-12-03）；改动后应复跑：
 
 | # | 命令 | 最近记录结果 |
 | --- | --- | --- |
@@ -99,7 +99,7 @@
 | 2 | 根目录 `npm run pispider:check` | exit 0 |
 | 3 | 根目录 `npm run pispider:test` | 60 tests / 59 pass / 1 skipped / 0 fail |
 | 4 | 根目录 `node --test scripts/pispider-launcher.test.mjs scripts/pispider-migrate.test.mjs` | 14/14 pass |
-| 5 | `cd apps/pispider-desktop; npm test` | 117/117 pass |
+| 5 | `cd apps/pispider-desktop; npm test` | 120 tests / 119 pass / 1 skipped |
 
 桌面端没有完整 UI 自动化测试；主题卡已有组件级 HTML 单测与 5 张截图基线，其余 UI 改动仍需实际启动 Electron 覆盖主窗口、输入框发送 / 停止、二次窗口与对应面板读写（[development.md](development.md) §8）。
 
@@ -151,7 +151,7 @@
 | # | 事项 | 阻塞依赖 | 理由 / 判定 |
 | --- | --- | --- | --- |
 | P1-5 | `/share` Radius artifact（分享目的地已接） | 部分完成：`sessionShareDestination` 已进高级设置，`auto` / `gist` 走私有 Gist，`radius` 明确报未接入；Radius artifact 仍阻塞上游 | 分享链路完整性 |
-| P1-6 | 会话树节点删除 / 排序 | 排序已完成（2026-11-20）；切换节点已完成（2026-11-20）；节点删除上游阻塞：RPC 与 session-manager 均无 entry 删除 / 重排 API | 侧栏“排序任务”模式拖动或 `Alt+↑/↓` 调整，展示序持久化到 `desktop.json.sessionOrder`；会话树节点支持“切换到此节点”，通过 RPC `navigate_tree` 在同一会话文件内移动 leaf，原分支保留；整文件删除已是桌面自有文件操作 |
+| P1-6 | 会话树节点删除 / 排序 | 排序已完成（2026-11-20）；切换节点已完成（2026-11-20）；节点删除上游阻塞：RPC 与 session-manager 均无 entry 删除 / 重排 API | 侧栏“排序任务”模式拖动或 `Alt+↑/↓` 调整，展示序持久化到 `desktop.json.sessionOrder`；会话树节点支持“切换到此节点”，通过 RPC `navigate_tree` 在同一会话文件内移动 leaf，原分支保留（`navigate_tree` 为本地 core delta，见 pi-upstream.md §3.9，升级需重放）；整文件删除已是桌面自有文件操作 |
 | P1-7 | 逐模型思考档位 UI | 无（已完成 2026-11-20） | 模型弹层内选择当前模型启动默认档位，写 `settings.json.modelThinkingLevels`，保存后重启并同步当前会话；可清除 |
 | P1-8 | 高级 settings：proxy / transport / shell / 细粒度 allowlist / compaction 参数 | 无（已完成 2026-11-20） | 设置窗口“高级设置”卡读写用户级 `settings.json`；保存校验 proxy / transport / shell / defaultTools / compaction，成功后重启 runtime 并保留会话；`compaction.modelOverrides` 原样保留，项目级同名键仍可覆盖 |
 | P1-8b | MCP 单工具运行态订阅 | 桌面调用态已完成（2026-11-20）；服务器级 `mcp_status_changed` live state 已端到端落地；`McpLiveServerStatus` 仍无单工具运行 / 可用字段 | MCP 面板从 `tool_execution_start/update/end` 派生本次运行的逐工具调用态（运行中 / 成功 / 失败 / 次数 / 耗时）；服务器声明的工具健康态仍缺上游数据 |

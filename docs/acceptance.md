@@ -1219,3 +1219,94 @@ npm run pispider:desktop
   - 手工把当前 Alpha 写入 `archivedSessions` 后调用 `deleteArchivedSessions()`，返回 `deleted:0, skipped:1`，Alpha 文件仍存在，归档记录保留；再取消归档恢复普通列表。
   - 搜索 `Beta` 返回 `archived:true` 的 1 条结果，结果行带取消归档按钮；排序任务只列 Alpha，归档 Beta 不出现；重启应用后 Gamma 仍在“已归档会话”，归档状态跨重启保留。
 - 真实 UI 截图：`.artifacts/session-archive.png`（两个归档会话、计数和常驻“全部删除”）、`.artifacts/session-archive-delete-confirm.png`（永久删除二次确认）。
+
+## 31. 批次入库与上游 1.7.0 升级评估（2026-12-03）
+
+### 批次入库
+
+- 11-23 → 11-25 未提交批次（53 文件）按模块分四批提交：`577aa33` 扩展层（`ask_user` / `tool-guard` / `/ps` 补全值，9 文件）、`578c30e` 桌面纯函数模块 + 单测（20 文件）、`d584ef3` 桌面集成 wiring（13 文件，提交说明单列 4 项 bug 修复）、`192f96c` 文档同步（11 文件）。
+- 提交前复验：根 `npm run check` exit 0；`npm run pispider:check` exit 0（CORE_VERSION 1.5.2 三处一致）；`npm run pispider:test` 60 项（59 通过、1 跳过、0 失败）；桌面 `npm test` 120/120；launcher / migrate `node --test` 14/14。
+- 仅显式路径暂存，未动 lockfile，未推送。
+
+### 上游评估（未执行升级）
+
+- npm 最新 1.7.0（1.6.0 / 1.6.1 / 1.7.0 发布于 11-20 / 11-25 / 11-27）；证据为 `npm pack` 1.7.0 与 1.5.2 原包 dist 类型 / CHANGELOG 比对。
+- RPC 命令面 33 命令与本地一致，事件面一致；`navigateTree()` 签名一致；`getBranch` / `registerCommand` / `registerTool` / `resources_discover` / `session_tree` / `tool_call` / `prompt.images` 保留；`ctx.ui` 对话框新增可选 `opts`（向后兼容）。
+- 确认两处本地 core delta：`navigate_tree`（`b69bce2`）与 `mcp_status` + `registerMcpStatusProvider`（baseline 引入；上游 1.5.2 / 1.7.0 dist 均 0 命中）。已登记 [pi-upstream.md](pi-upstream.md) §3.9，升级必须重放。
+- 1.6.0 起会话替换不再双触发 `session_start` / `resources_discover`，且向 RPC 客户端转发 handler 事件：桌面需回归刷新时序并做事件清单对照。
+- undici 8.12.3 → 8.12.4 发布说明已评审（6 项安全修复，无预期功能破坏）；vendored pi-computer-use 无 TUI Container 子类，不受 1.6.0 `render()` readonly breaking 影响。
+- 队列逐条删除 / 树节点删除 / MCP 单工具健康 / Radius artifact 在 1.7.0 仍阻塞。
+- 详见 [pi-upstream-1.7.0-evaluation.md](pi-upstream-1.7.0-evaluation.md)。
+
+### 文档修正
+
+- pi-upstream.md：新增 §3.9 本地 core delta 登记与重放指引；修正“上游 `navigate_tree` RPC 既有字段”与“不在 Pi 核心源码里”表述；§5 升级流程加入 delta 重放与核对。
+- desktop-runtime-contract.md：§1 基线更新为 npm 1.7.0 与漂移结论；§3.4 标注 `mcp_status` 为本地 delta；§4.1 修正“不做本地补丁”；§4.4 增加 delta 上游化建议。
+- desktop-status.md：桌面测试基线 117 → 120、扩展测试记录日期更新，最新条目指针 §29 → §31，P1-6 标注 delta 归属。
+- PRODUCT_PLAN.md：更新时间与 P0 / P1 / P2 状态同步。
+
+### 未做
+
+- 实际升级、上游 PR、真实端到端缺口（`ask_user` 真实模型整链、真实 Gist 上传、真实跨版本更新等）仍开放。
+
+## 32. 上游 1.7.0 升级执行（2026-12-03）
+
+### 基线与 delta 修正（ supersede §31 评估表述）
+
+- 全量 src diff + CHANGELOG `[Unreleased]` 条目集指纹判定：本地基线实为 upstream main 快照 `282b01c80`（2026-11-13，v1.5.2 与 v1.6.0 之间，剔除 PiSpider 条目后 17/17 全等），并非 v1.5.2 tag；快照中 apps/p2、.pi、nix、.husky 略新于该提交（上游演进，零产品标记）。
+- 真实 PiSpider delta = **12 文件（相对 v1.7.0 +282/-2）**：`navigate_tree` 3 个 RPC 文件、`mcp_status` 8 个源文件 + `test/suite/agent-session-mcp.test.ts`、CHANGELOG 2 条、`scripts/check-pinned-deps.mjs` 忽略目录。ai `providers/data/` 为 gitignored 生成数据，非 delta。
+
+### 执行
+
+- 基线上建 delta 分支，`git rebase --onto v1.7.0`：**全部源码自动合并零冲突**，唯一冲突 CHANGELOG（按上游惯例新建 `[Unreleased] / Added` 重插 2 条）；健全性检查 0 冲突标记、6 个特征符号计数与合并树一致。
+- 镜像同步 12 个上游包 + apps/p2、p2-mac、p3 + scripts、.github、.pi、.husky、nix + 根文件；产品文件精确保留；根 package.json / .gitignore / AGENTS.md 取 1.7.0 基底后手工重放产品 diff；PI_README = 产品头 + 1.7.0 上游 README；产品 README 不动。
+- `npm run pispider:core-version -- 1.7.0`（三处一致）；`npm install --ignore-scripts`（373 包变更）；`npm run build` exit 0（ai 构建自动重新生成模型数据）。
+- 实时模型目录漂移（`claude-sonnet-4-5`、`zai-org/GLM-5.2-Fast`、`google/gemini-2.5-flash` 退役）致 v1.7.0 自带测试 tsc 失败 → cherry-pick 上游 main 官方修复 `a5b95c121`（33 文件，含 model-resolver 默认模型 1 行）、`1ee6281d5`（1 文件）、`255dfbaa1`（3 文件），均干净应用；coding-agent 重建后全绿。
+- 产品测试去硬编码：`packaged-runtime.cjs` 导出 `CORE_VERSION`；launcher 测试 `describeLaunch` 断言与 packaged-runtime 测试 core 路径改动态引用；prepare 脚本头注释泛化为 `core-<CORE_VERSION>`。
+
+### 验证（五项全绿）与提交
+
+- 根 `npm run check` exit 0；`npm run pispider:check` exit 0；`npm run pispider:test` 60（59 过 1 跳过）；launcher / migrate `node --test` 14/14；桌面 `npm test` 120（119 过 1 跳过，跳过项为真实 core 缓存集成用例，本机无缓存按设计跳过）。
+- 升级独立提交 **`a701f67`**（2071 路径：上游包 + 锁文件 + delta 重放 + 漂移修复 + 产品测试修正 + CORE_VERSION），仅显式路径暂存，文档批次未混入，未推送。
+
+### 新发现（同日已修，见 §33）
+
+- **打包 runtime 缺口**：`prepare-packaged-runtime.mjs` 复制 `$PISPIDER_HOME/runtime/core-1.7.0/`（npm 正式版缓存，不含 delta）进 staging → 打包版 `navigate_tree` / `mcp_status` 实际不可用；开发态走本地 dist（含 delta）不受影响，此前只读冒烟未覆盖这两条链路。→ 爸爸拍板方案 1，已修（本地构建覆盖 + 自动退休），见 §33 与评估报告 §8。
+
+### 产物
+
+- `.artifacts/upstream-pr/patches/pispider-delta-on-v1.7.0.patch`（12 文件干净补丁，1.7.0 基线）
+- `.artifacts/upstream-pr/pr-drafts.md`（`navigate_tree` / `mcp_status` 两个聚焦 PR 草稿 + `get_queue` / `remove_queue_item` 提议 issue；**未向上游仓库做任何操作**，待审阅）
+
+### 未做
+
+- 桌面手工冒烟（`session_start` 单次触发后的刷新时序、MCP live 与待处理弹层、树切换 + 摘要、图片长会话滚动、stop / reload 无残留 bash）；打包冒烟（缺口已修，见 §33）；真实端到端缺口沿袭 §31。
+- 文档批次（本 §32 与评估报告等 7 文件）修订完成，未入库，待指示。
+
+## 33. 打包 runtime delta 覆盖修复（2026-12-03）
+
+### 背景
+
+§32 发现的打包 runtime 缺口：staging 复制 npm 正式版缓存（不含 delta）→ 打包版 `navigate_tree` / `mcp_status` 不可用。爸爸拍板方案 1（本地构建覆盖），上游 PR 合并后撤除。
+
+### 改动（`apps/pispider-desktop/scripts/prepare-packaged-runtime.mjs`）
+
+- staging 复制缓存后新增覆盖步骤：用仓库 `packages/coding-agent/dist` 整体替换 staged `runtime/core-<v>/node_modules/@earendil-works/pi-coding-agent/dist`（先 `rm` 后 `cp`，避免正式版残留文件）；`node_modules` 依赖仍用正式版（同 `CORE_VERSION`，依赖一致）。
+- 守卫：本地 `dist/bundle/cli.js` 必须存在（缺失提示先 `npm run build`）；本地 `packages/coding-agent` 版本必须等于 `CORE_VERSION`（不等则 fail）。
+- 自动退休：覆盖前读正式版 `dist/modes/rpc/rpc-mode.js`，若已含 delta 标记（`mcp_status`、`summaryEntryId`；上游 v1.7.0 源码两者 0 命中。`navigate_tree` 与上游扩展 hook 同名，不可作标记）则跳过覆盖——上游合并后无需手工撤除。
+- selfTest 增加标记校验：staged rpc-mode 必含两个标记，否则 fail。
+- 头注释（frozen layout contract）同步说明覆盖与自动退休。
+
+### 验证
+
+- 真实缓存安装：经 launcher `buildLaunchPlan` 的 install plan（`exists` 覆写模拟无本地构建的打包机场景）安装 `@earendil-works/pi-coding-agent@1.7.0` 到 `$PISPIDER_HOME/runtime/core-1.7.0`（130 包，9s）。
+- `node apps/pispider-desktop/scripts/prepare-packaged-runtime.mjs`：staging + 覆盖 + 自检通过（exit 0）。
+- staged 产物标记：`mcp_status`×2、`summaryEntryId`×1；staged CLI `node .../dist/bundle/cli.js --version` 实跑输出 `1.7.0`（覆盖后的 dist 与缓存 node_modules 兼容）。
+- 桌面 `npm test`：**120/120，0 跳过**（§32 时跳过的真实缓存集成用例现实际执行）。
+- 五项验证全绿：根 check / pispider:check / pispider:test（60，59 过 1 跳）/ launcher+migrate 14/14 / 桌面 120。
+
+### 状态
+
+- 代码改动未提交（与文档批次一并待指示）；staging 产物在 `apps/pispider-desktop/build/packaged/`（gitignored）。
+- 文档同步：评估报告 §8 改为已修、§10 打包冒烟不再排除树切换 / MCP live；contract §1；desktop-status 指针；桌面 README（core 1.5.2→1.7.0 + 覆盖说明）；本 §33。
+- 打包冒烟（`dist:win` 全量）仍未做；缺口已修，树切换 / MCP live 可纳入冒烟范围。

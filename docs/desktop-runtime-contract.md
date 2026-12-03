@@ -1,6 +1,6 @@
 # 桌面端运行时契约与 Pi 架构同步
 
-更新时间：2026-11-24
+更新时间：2026-12-03
 
 本文回答两个问题：
 
@@ -11,12 +11,12 @@ CI / 功能清单见 [desktop-status.md](desktop-status.md)，CLI 与桌面差�
 
 ## 1. 基线结论
 
-- 仓库内 Pi 包版本：`packages/coding-agent@1.5.2`、`packages/agent@1.5.2`。
-- npm 上 `@earendil-works/pi-coding-agent` 最新版本：`1.5.2`（2026-11-16 实测）。
-- 启动器 `scripts/pispider-launcher.mjs` 固定 `CORE_VERSION = 1.5.2`，不从 `latest` 动态取版本；桌面 staging 与 `packaged-runtime.cjs` 的同名常量由 `npm run check:core-version` 校验三处一致，升级用 `npm run pispider:core-version -- <x.y.z>`。
-- 结论：当前没有 Pi 版本漂移，不需要做包升级；需要做的是桌面端与 RPC 契约的对齐，以及本地适配的收敛。
+- 仓库内 Pi 包版本：`packages/coding-agent@1.7.0`、`packages/agent@1.7.0`（2026-12-03 升级入库）。
+- npm 上 `@earendil-works/pi-coding-agent` 最新版本：`1.7.0`（2026-12-03 实测；1.6.0 / 1.6.1 / 1.7.0 分别发布于 11-20 / 11-25 / 11-27）。
+- 启动器 `scripts/pispider-launcher.mjs` 固定 `CORE_VERSION = 1.7.0`，不从 `latest` 动态取版本；桌面 staging 与 `packaged-runtime.cjs` 的同名常量由 `npm run check:core-version` 校验三处一致，升级用 `npm run pispider:core-version -- <x.y.z>`。
+- 结论：版本漂移已消除（1.5.2 → 1.7.0 升级完成，含上游 main 3 个官方漂移修复）。执行记录见 [pi-upstream-1.7.0-evaluation.md](pi-upstream-1.7.0-evaluation.md) §7：RPC 命令 / 事件面稳定、扩展 API 向后兼容，本地 core delta（12 文件，见 [pi-upstream.md](pi-upstream.md) §3.9）已三方合并重放；队列逐条删除等缺口 1.7.0 仍未提供。
 
-桌面 runtime 的启动顺序仍是：`PISPIDER_CORE_CLI` → 仓库 `dist/bundle/cli.js` → `$PISPIDER_HOME/runtime/core-1.5.2/` → 安装缓存。开发态可能运行本仓库构建产物，发布态运行缓存的上游 1.5.2；两者必须使用同一套 RPC 契约。
+桌面 runtime 的启动顺序仍是：`PISPIDER_CORE_CLI` → 仓库 `dist/bundle/cli.js` → `$PISPIDER_HOME/runtime/core-1.7.0/` → 安装缓存。开发态运行本仓库构建产物（含 delta）；发布态运行缓存的上游 1.7.0，但打包 staging 会用本地构建 dist 覆盖缓存包内 dist，使打包版同样携带 delta（上游合并后覆盖自动跳过，见评估报告 §8）；两者必须使用同一套 RPC 契约。
 
 ## 2. 能力归属矩阵
 
@@ -83,7 +83,7 @@ CI / 功能清单见 [desktop-status.md](desktop-status.md)，CLI 与桌面差�
 
 ### 3.2 RPC 响应没有 schema 校验
 
-桌面主进程用 `call(method, params)` 返回任意 JSON，然后直接读 `response.success`、`response.data`。Pi 1.5.2 的 `rpc-types.ts` 是权威形状，但桌面没有校验。
+桌面主进程用 `call(method, params)` 返回任意 JSON，然后直接读 `response.success`、`response.data`。Pi 1.7.0 的 `rpc-types.ts` 是权威形状，但桌面没有校验。
 
 风险：Pi 升级后字段改名或错误形状变化时，桌面可能静默渲染空数据，而不是明确失败。
 
@@ -107,7 +107,7 @@ CI / 功能清单见 [desktop-status.md](desktop-status.md)，CLI 与桌面差�
 | 缺口 | 现状 | 可行路径 |
 | --- | --- | --- |
 | 逐条队列查看 / 删除 / 恢复 | RPC 只有 `clear_queue` 返回全部队列文本，没有逐项 API；`queue_update` 只给 `steering` / `followUp` 文本数组 | 当前：`queue_update` 数组在 renderer 只读展示、逐项复制；`clear_queue` 负责全部清空并放回输入框。不采用 `clear_queue` + `follow_up` 重建，因为会丢图片并改变顺序。中期向 Pi 提议 `get_queue` / `remove_queue_item` |
-| MCP 服务器状态订阅 | 已接：扩展通过 `registerMcpStatusProvider(provider, subscribe)` 发布快照和变化通知；RPC `mcp_status` 读快照，`mcp_status_changed` 会话事件推送变化。逐工具列表仍只是配置层 `toolExposure`，不是运行时状态 | 检查 + `/mcp reconnect` 保留作为兜底；逐工具运行时状态订阅后续再向 Pi 提议 |
+| MCP 服务器状态订阅 | 已接（**本地 core delta，非上游 API**，见 [pi-upstream.md](pi-upstream.md) §3.9）：扩展通过 `registerMcpStatusProvider(provider, subscribe)` 发布快照和变化通知；RPC `mcp_status` 读快照，`mcp_status_changed` 会话事件推送变化。逐工具列表仍只是配置层 `toolExposure`，不是运行时状态 | 检查 + `/mcp reconnect` 保留作为兜底；升级需重放 delta；逐工具运行时状态订阅后续再向 Pi 提议 |
 | 会话树节点删除 | RPC `get_tree` 只读，无删除 | 不实现文件级删除；等 Pi 提供分支裁剪 API，或仅做“隐藏节点”本地视图 |
 | `/share` | 交互模式命令，RPC 没有对应命令 | 桌面已实现 `export_html` + `gh gist create --public=false` 的 GitHub 私有 Gist 分享，`gh` 登录检查、viewer URL 和临时 HTML 目录由主进程处理；高级设置已接 `sessionShareDestination`，`auto` / `gist` 走 Gist、`radius` 明确报未接入；Radius artifact 仍待上游 RPC |
 | 单会话权限 | 已接：`desktop.json` 的 `sessionPermissions` 以会话文件绝对路径为 key，缺失时回退 `projectPermissions[会话 header 的 cwd]`；切换会话、新建会话和权限变更时先确定目标模式，必要时重启 runtime 再 `switch_session` / `new_session`；启动默认在 `$PISPIDER_HOME/workspace` 新建任务，不自动恢复上次会话 | 无 |
@@ -141,8 +141,8 @@ CI / 功能清单见 [desktop-status.md](desktop-status.md)，CLI 与桌面差�
 
 ### 4.1 版本策略
 
-- Pi 核心保持 1.5.2，不做本地补丁。
-- 升级只按 `pi-upstream.md` §5 执行；升级提交只包含上游包与锁文件。
+- Pi 核心基线 1.7.0（2026-12-03 升级入库，含上游 3 个漂移修复），另有已登记的本地 core delta（12 文件，见 [pi-upstream.md](pi-upstream.md) §3.9）；目标是上游 PR 化后移除，升级时必须重放。
+- 升级只按 `pi-upstream.md` §5 执行；升级提交独立（上游包 + 锁文件 + delta 重放 + 漂移修复 + 产品测试修正），文档批次另行入库。
 - 桌面端需要的 Pi 行为，先找公开扩展 API 或扩展命令；找不到再提上游 RPC 需求。
 
 ### 4.2 分层策略
@@ -189,6 +189,7 @@ Electron main
 3. `share_session`：把 `/share` 的导出与上传逻辑暴露给 RPC。
 4. `delete_session_node` 或分支裁剪 API：会话树节点删除。
 5. scoped models 的 RPC 读写：桌面当前直接读写 `settings.json.enabledModels`，RPC 化后可避免多窗口配置不一致。
+6. `navigate_tree` / `mcp_status` 上游化：当前为本地 core delta（[pi-upstream.md](pi-upstream.md) §3.9），上游合并后升级不再需要重放。
 
 在这些接口出现前，桌面只做“可解释的降级”，不复制 Pi 内部逻辑。
 
@@ -196,7 +197,7 @@ Electron main
 
 Phase 0（本轮）：
 
-- 完成基线核对：Pi 1.5.2 与 npm 最新一致。
+- 完成基线核对：Pi 已升级至 1.7.0，与 npm 最新一致（2026-12-03）。
 - `desktop.json` 单写入点 + 原子写。
 - MCP 登录 / 登出 / 热重连接入 `/mcp` 扩展命令。
 - MCP 命令状态通过 `mcp:command-state` 广播到主窗口横幅（pending / sent / error）。

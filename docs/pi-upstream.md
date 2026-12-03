@@ -4,13 +4,14 @@
 
 ## 1. 基线
 
-- 上游基线：`@earendil-works/pi-coding-agent@1.5.2`
+- 当前上游基线：`v1.7.0`（`fb0fe8235`，2026-11-27），2026-12-03 升级入库；另含上游 main 在 v1.7.0 之后的 3 个官方漂移修复（`a5b95c121`、`1ee6281d5`、`255dfbaa1`，测试与默认模型引用）
+- 历史基线（升级前）：包版本字符串为 `1.5.2`，但源码实为 upstream main 快照 `282b01c80`（2026-11-13，v1.5.2 与 v1.6.0 之间），由 CHANGELOG `[Unreleased]` 条目集指纹精确判定；快照中 apps/p2、.pi、nix、.husky 略新于该提交（上游演进，无产品改动）
 - 当前仓库：Pi 的 monorepo + PiSpider 产品层
-- Pi 核心包：`packages/coding-agent`、`packages/agent`、`packages/ai`、`packages/tui` 等保持上游代码
+- Pi 核心包：`packages/coding-agent`、`packages/agent`、`packages/ai`、`packages/tui` 等保持上游代码。**例外**：已登记的本地 core delta（`navigate_tree`、`mcp_status`、pinned-deps 忽略目录），见 §3.9，升级必须重放
 - PiSpider 产品包：`packages/pispider`
 - 桌面客户端：`apps/pispider-desktop` 只通过 RPC 驱动 runtime，契约同步见 [desktop-runtime-contract.md](desktop-runtime-contract.md)
 
-PiSpider 不是 Pi 的 fork 补丁集合。它通过 Pi 的公开扩展 API 增加产品能力；唯一的运行时改造在启动器和进程环境，不在 Pi 核心源码里。
+PiSpider 不是 Pi 的 fork 补丁集合。它通过 Pi 的公开扩展 API 增加产品能力；运行时改造在启动器和进程环境，另有 §3.9 登记的最小 RPC / 扩展 API delta（历史遗留，目标是上游化后移除）。1.7.0 升级评估与执行记录见 [pi-upstream-1.7.0-evaluation.md](pi-upstream-1.7.0-evaluation.md)。
 
 ## 2. 上游 Pi 文件的处理
 
@@ -75,7 +76,7 @@ Pi 的 `preamble`、`rules` 等 section 不被替换。产品层只追加内容�
 
 `ask_user` 使用 `ctx.ui.select`、必要时 `ctx.ui.input`，通过 Pi 的扩展 UI 请求阻塞等待桌面端或 TUI 的响应。它不调用 TUI 专用的 `ctx.ui.custom`，因此在 RPC 桌面端可用；选择结果只写入当前分支，不自动创建新分支。
 
-危险操作守卫使用 `tool_call` 的公开事件；命中后同样走 `ctx.ui.select`，不修改工具定义或 Pi core。桌面树切换的 `summarize` 使用上游 `navigate_tree` RPC 既有字段，桌面只增加请求参数和 120 秒等待上限。
+危险操作守卫使用 `tool_call` 的公开事件；命中后同样走 `ctx.ui.select`，不修改工具定义或 Pi core。桌面树切换的 `summarize / customInstructions` 是上游 `session.navigateTree()` 的既有选项；`navigate_tree` RPC 本身是本地 core delta（§3.9），桌面只增加请求参数和 120 秒等待上限。
 
 ### 3.5 启动器与运行时隔离
 
@@ -183,6 +184,30 @@ vendored helper 的默认目录也改为优先读取 `PI_CODING_AGENT_DIR`，避
 `~/.pi`。扩展自带配置仍使用 Pi 的 `getAgentDir()`，因此落在
 `$PISPIDER_HOME/agent/extensions/pi-computer-use.json`。
 
+### 3.9 本地 core delta（升级必须重放）
+
+产品层原则上不改 Pi core，但历史上存在已登记的最小 delta。升级上游源码后必须重放，否则对应桌面功能失效。完整评估与 2026-12-03 执行记录见 [pi-upstream-1.7.0-evaluation.md](pi-upstream-1.7.0-evaluation.md)。
+
+相对 v1.7.0 共 **12 个文件（+282/-2）**，补丁存档 `.artifacts/upstream-pr/patches/pispider-delta-on-v1.7.0.patch`：
+
+| delta | 文件 | 引入 | 说明 |
+| --- | --- | --- | --- |
+| `navigate_tree` RPC | `packages/coding-agent/src/modes/rpc/rpc-types.ts`、`rpc-mode.ts`、`rpc-client.ts` | `b69bce2`（2026-11-20） | 把上游已有的 `session.navigateTree(targetId, { summarize, customInstructions, replaceInstructions, label })` 暴露为 RPC；返回 `editorText / cancelled / aborted / summaryEntryId`。改动明细见 [acceptance.md](acceptance.md) §16 |
+| `mcp_status` RPC + `registerMcpStatusProvider` | `src/core/agent-session.ts`、`src/core/extensions/index.ts`、`loader.ts`、`runner.ts`、`types.ts`、`src/extensions/mcp/index.ts`、`src/modes/rpc/rpc-mode.ts`、`rpc-types.ts`、`test/suite/agent-session-mcp.test.ts` | baseline `b14f660`（git 初始化前引入） | MCP 扩展经 `registerMcpStatusProvider(provider, subscribe?)` 发布 live 快照（`McpLiveStatus`，不含 headers/env/tokens）；runner 聚合多 provider、首 listener 才挂订阅、同 tick 微任务合并通知；`mcp_status_changed` 会话事件推送；RPC `mcp_status` 读快照。自带 2 个 suite 测试 |
+| CHANGELOG 条目 | `packages/coding-agent/CHANGELOG.md` | 上述两 delta | `[Unreleased] / Added` 2 条 |
+| pinned-deps 忽略目录 | `scripts/check-pinned-deps.mjs` | `b5c8656`（2026-11-20） | 扫描忽略 `.artifacts/`、`build/`、`release/`（产品构建输出在工作区内）。仅本地保留，不提议上游 |
+
+重放方法（2026-12-03 已验证，替代逐文件手工套用）：
+
+1. blobless 克隆上游全历史，用 CHANGELOG `[Unreleased]` 条目集指纹（剔除 PiSpider 条目）定位本地基线提交（本次 `282b01c80`，17/17 全等）；
+2. 本地 vs 基线全量 src diff（剥 \r 归一化、排除 node_modules/dist/gitignored 生成数据），确认 delta 清单完整、无其他未登记改动；
+3. 在基线上建 delta 分支（仅含上表文件），`git rebase --onto <目标tag>` 交给 git 三方合并；本次全部源码零冲突，仅 CHANGELOG 需手工解（按上游惯例新建 `[Unreleased]` 重插条目）；
+4. 合并后健全性检查（0 冲突标记、特征符号计数与合并树一致），再镜像同步到本地仓库（§5.2）；
+5. 跑契约测试（desktop-runtime-contract.md §4.3）、五项验证与 `navigate_tree` / `mcp_status` 真实冒烟；
+6. 目标：向上游提 PR 上游化（草稿 `.artifacts/upstream-pr/pr-drafts.md`，顺带提议 `get_queue` / `remove_queue_item`），上游合并后删除本地重放。
+
+注意：实时模型目录会漂移（模型退役），目标 tag 的测试可能引用已移除模型导致 tsc 失败；优先 cherry-pick 上游 main 的官方漂移修复（本次 `a5b95c121`、`1ee6281d5`、`255dfbaa1`），不要自行改上游测试。
+
 ## 4. 文件改动地图
 
 | 路径 | 归属 | 说明 |
@@ -203,25 +228,26 @@ vendored helper 的默认目录也改为优先读取 `PI_CODING_AGENT_DIR`，避
 
 ### 5.1 先确定升级目标
 
-在 `scripts/pispider-launcher.mjs` 中固定：
+版本号固定在三处：`scripts/pispider-launcher.mjs`、`apps/pispider-desktop/scripts/prepare-packaged-runtime.mjs`、`apps/pispider-desktop/packaged-runtime.cjs`。用同步命令一次改齐：
 
-```js
-export const CORE_VERSION = "1.5.2";
-export const CORE_SPEC = `@earendil-works/pi-coding-agent@${CORE_VERSION}`;
+```powershell
+npm run pispider:core-version -- 1.7.0
+npm run check:core-version
 ```
 
-升级时只改这两个常量，然后刷新锁文件和缓存。不要在运行时从 `latest` 动态取版本。
+不要在运行时从 `latest` 动态取版本。产品测试断言版本相关路径/文案时必须引用 `CORE_VERSION`，不得硬编码版本号（2026-12-03 升级教训：launcher 与 packaged-runtime 测试曾因硬编码 1.5.2 失败）。
 
 ### 5.2 同步上游源码
 
-1. 取得目标版本的 Pi monorepo 或 npm 包；
-2. 对比 `packages/coding-agent`、`packages/agent`、`packages/ai`、`packages/tui` 的变更；
-3. 保留 PiSpider 新增文件：`packages/pispider`、`scripts/pispider-*`、`docs/`、根启动脚本；
-4. 重新生成本仓库的 `package.json` / `package-lock.json` 差异，不要覆盖产品脚本；
-5. 不把上游的 `README.md` 覆盖产品 `README.md`，上游 README 继续放 `PI_README.md`；
-6. 升级 `pi-computer-use` 时重新取 npm tarball 的 `extensions/`、`src/`、`scripts/setup-helper.mjs`、`prebuilt/`、`native/`，更新 `VENDORED.md`，再按原规则移除 `postinstall`、保留 `PI_CODING_AGENT_DIR` 默认路径。
+1. blobless 克隆上游全历史，CHANGELOG 指纹定位本地基线提交；全量 diff 确认 delta 清单（§3.9）；
+2. delta 分支 `git rebase --onto <目标tag>` 三方合并，解冲突后做健全性检查；
+3. 镜像同步上游区域（12 个 packages + apps/p2、p2-mac、p3 + scripts、.github、.pi、.husky、nix + 根文件），精确保留产品文件：`packages/pispider`、`apps/pispider-desktop`、`docs/`、`scripts/pispider-*.mjs`、`run-pispider.mjs`、`.github/workflows/desktop-release.yml`、根 `run.*`、`PRODUCT_PLAN.md`、`PI_README.md`；排除 gitignored 生成目录（`packages/ai/src/providers/data/`、dist、node_modules 等）；
+4. 根 `package.json` / `.gitignore` / `AGENTS.md` 取目标版本基底后手工重放产品 diff（name/description/author/version、pispider 脚本、check 注入、产品 ignore 块、Repository Scope 节）；`package-lock.json` 取目标版本后 `npm install --ignore-scripts` 刷新；
+5. 不把上游 `README.md` 覆盖产品 `README.md`；`PI_README.md` = 产品头注 + 目标版本上游 README；
+6. 实时目录漂移导致目标 tag 测试失败时，cherry-pick 上游 main 官方修复（§3.9 注意），不自行改上游测试；
+7. 升级 `pi-computer-use` 时重新取 npm tarball 的 `extensions/`、`src/`、`scripts/setup-helper.mjs`、`prebuilt/`、`native/`，更新 `VENDORED.md`，再按原规则移除 `postinstall`、保留 `PI_CODING_AGENT_DIR` 默认路径。
 
-如果使用 Git 同步，建议把产品文件放在独立提交中，升级提交只包含上游包和锁文件，便于回滚。
+升级提交独立（上游包 + 锁文件 + delta 重放 + 漂移修复 + 产品测试修正），文档批次另行入库，便于回滚。
 
 ### 5.3 升级后必须检查的 Pi 契约
 
@@ -239,7 +265,7 @@ export const CORE_SPEC = `@earendil-works/pi-coding-agent@${CORE_VERSION}`;
 | 项目资源 | `<cwd>/.pi` | 项目 trust 和资源发现是否变化 |
 | Computer Use 扩展 | `packages/pispider/vendor/pi-computer-use/` | 上游版本、扩展 API、helper 协议、`getAgentDir()` 行为是否变化 |
 | 工具名/命令名 | Pi 保留名 | `ps_task`、`/ps`、`computer-use` 是否与新增内置命令冲突 |
-| RPC 命令 | `packages/coding-agent/src/modes/rpc/rpc-types.ts` | 桌面使用的 `prompt`、`switch_session`、`fork`、`get_tree`、`get_commands` 等字段是否变化 |
+| RPC 命令 | `packages/coding-agent/src/modes/rpc/rpc-types.ts` | 桌面使用的 `prompt`、`switch_session`、`fork`、`get_tree`、`get_commands` 等字段是否变化；§3.9 delta（`navigate_tree`、`mcp_status`）是否需重放适配 |
 | RPC 事件 | `rpc-mode.ts` / `agent-session.ts` 事件定义 | `session_start`、`message_*`、`tool_execution_*`、`queue_update`、`extension_ui_request` 是否新增或改名 |
 | 扩展命令 | `packages/coding-agent/src/extensions/*` | `/mcp login|logout|reconnect`、`/ps label`、`/ps task reset` 的参数与 RPC 可用性是否变化 |
 | 桌面 IPC 契约 | `apps/pispider-desktop/preload.cjs` | 新增 IPC 是否只调用 RPC 或已登记的本地服务；禁止新增未归属的文件写入 |
